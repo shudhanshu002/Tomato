@@ -420,11 +420,30 @@ check('the silent rider got nothing', (await offers(silent)).length === 0);
 check('a rider who never pinged got nothing', (await offers(fresh)).length === 0);
 
 section('Bonus');
+const dock = elsewhere(80);
+const route = await actors(2, dock);
+const [courier, idle] = route.riders as [Actor, Actor];
+await Promise.all([ping(courier, 100, 0, dock), ping(idle, 400, 0, dock)]);
+const trip: string[] = [];
+let together = false;
+for (let k = 0; k < 2; k++) {
+  const { id } = await readyOrder(route, dock);
+  const got = (await offerFor(courier, id)) as { offer_id: string; batched?: boolean } | undefined;
+  if (got && (await accept(courier, got.offer_id)).status === 200) trip.push(id);
+  together = got?.batched === true;
+}
+check('two orders from one restaurant go to one rider as a batch', trip.length === 2 && together);
+const steps: number[] = [];
+for (const status of ['PICKED_UP', 'DELIVERED']) {
+  for (const id of trip) steps.push((await move(id, status, courier)).status);
+}
+check('both are collected, then both delivered', steps.join() === '200,200,200,200', steps);
+
 const flood = await Promise.all(Array.from({ length: 150 }, () => ping(fresh, 0, 0, elsewhere(100))));
 const limited = flood.find((r) => r.status === 429);
 check('rate limit answers 429 with Retry-After', limited?.headers.get('retry-after'));
 
-for (const r of [...main.riders, ...team.riders, ...pair.riders, ...solo.riders]) {
+for (const r of [...main.riders, ...team.riders, ...pair.riders, ...solo.riders, ...route.riders]) {
   void call('DELETE', `/api/riders/${r.id}/location`, r.token).catch(() => {});
 }
 await sleep(1500);
