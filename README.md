@@ -1,0 +1,178 @@
+# Tomato dispatch
+
+The backend for a food delivery service doing 50,000 orders a day in one city. When food is ready it offers the order
+to the nearest free rider within seconds, and the customer watches that rider arrive with a live ETA. No order ever goes
+to two riders, and no rider is ever given more than they can carry.
+
+**Live:** _add your URL here_ · **API docs:** `/docs` · **Control room:** `/`
+
+## Run it
+
+With Docker:
+
+```
+docker compose up --build
+```
+
+Then open http://localhost:3000/docs. The control room at http://localhost:3000 takes `ops@tomato.local` and
+`change-this-password`. To see something happen, run `npm install && npm run simulate` in a second terminal and watch the
+map (Pune).
+
+Without Docker you need Node 22.18 or newer, PostgreSQL and Redis:
+
+```
+cp .env.example .env        # then edit it
+npm install
+npm run migrate
+npm run dev
+```
+
+## How it fits together
+
+```mermaid
+flowchart LR
+  R[Rider app] -- ping every 5 s --> L[Locations]
+  C[Customer and restaurant] --> O[Orders]
+  P[Payment provider] -- signed webhook --> W[Payments]
+  L --> RD[(Redis<br/>positions, last seen, events)]
+  O --> PG[(PostgreSQL<br/>orders, offers, dispatch jobs)]
+  W --> PG
+  PG <--> D[Dispatch worker]
+  RD -- nearest riders --> D
+  RD --> T[Tracking streams]
+  T -- status, position, ETA --> C
+```
+
+One deployable. `ROLE=all` runs the API and the worker together, and `ROLE=api` or `ROLE=worker` splits them. Run as many
+copies of either as you like.
+
+| Folder                  | What lives there                                    |
+| ----------------------- | --------------------------------------------------- |
+| `src/modules/identity`  | Accounts, roles, tokens, the eval actors hook       |
+| `src/modules/orders`    | State machine, idempotent creation, menus           |
+| `src/modules/payments`  | Signature check and the webhook ledger              |
+| `src/modules/locations` | Pings, nearest search, offline detection            |
+| `src/modules/dispatch`  | Offers, accept, the worker, batching, surge         |
+| `src/modules/tracking`  | Live streams and the ETA                            |
+| `src/modules/support`   | Support answers and delay reasons                   |
+| `src/modules/ops`       | Control room data and reports                       |
+| `src/platform`          | Database, Redis, errors, auth, rate limits, metrics |
+
+## Why an order cannot go to two riders
+
+The database enforces it, so a bug in the code cannot break it:
+
+- `CHECK (active + reserved <= capacity)` on every rider. An open offer already holds its slot, so accepting never fails
+  for lack of room.
+- Unique partial indexes allow one open and one accepted offer per order.
+- The job that looks for a rider is written in the same transaction that makes the order READY. It is a table row, so it
+  survives a crash, and its `run_at` is also the 30 second offer timer.
+- Locks are always taken in the same order (job, order, offer, one rider), so workers cannot deadlock.
+
+`test/race.test.ts` runs two copies of the service against each other with careless riders, duplicate accepts and
+attempted theft, and stops one copy half way. With the two capacity guards removed it fails, with one rider holding 13 orders.
+
+## Live tracking
+
+`GET /api/orders/:id/track` is a stream of server-sent events. Send a bearer token, or from a browser get a one-minute
+ticket from `POST /api/orders/:id/track-ticket` and open `?ticket=...`.
+
+| Event      | When                                                                                          |
+| ---------- | --------------------------------------------------------------------------------------------- |
+| `snapshot` | Straight after connecting, and after every reconnect. Adds `order` and `timeline`.            |
+| `status`   | Every step: `event` is `PAID`, `ACCEPTED`, `READY`, `ASSIGNED`, `PICKED_UP`, `DELIVERED`, ... |
+| `location` | The rider moved                                                                               |
+| `eta`      | The expected arrival shifted by 15 seconds or more                                            |
+| `end`      | The order is finished and the stream closes                                                   |
+
+```
+event: location
+data: {"type":"location","order_id":"ord_...","status":"PICKED_UP","rider_id":"rid_...",
+       "rider_location":{"lat":12.97,"lng":77.59,"heading":null,"at":"..."},
+       "eta_seconds":540,"eta_at":"...","at":"...","lat":12.97,"lng":77.59}
+```
+
+(Each event is one `data:` line. It is wrapped here to fit.)
+
+## Placing an order
+
+```
+POST /api/orders
+Idempotency-Key: any-unique-string
+{"restaurant_id": "res_...", "items": [{"name": "Masala dosa", "quantity": 2, "price": 120}],
+ "dropoff": {"lat": 12.98, "lng": 77.60}}
+```
+
+The server works out `total`, in rupees. If the restaurant has the item on its menu, the menu price is used. `dropoff` is
+optional. The webhook's `amount` must equal `total`.
+
+## Support answers
+
+`POST /api/support/ask` builds every sentence from the order itself. A language model is optional. When configured
+(`AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL`, any provider with an OpenAI-style API) it reads the question, in any language,
+and picks which tool to call. It never sees the order and never writes the answer, so it cannot invent a status. Without
+a model, or when it fails, simple rules pick the tool.
+
+## Extras
+
+- **Batching.** A second order from the same restaurant prefers a rider who is already collecting there, if the two
+  drops are within 1.5 km. `BATCHING_ENABLED`
+- **Surge.** When orders outnumber free riders, the longest-waiting order goes first and the search widens from 5 to 8 km.
+  `SURGE_ENABLED`
+- **Rate limits.** Per user, not per IP, with `Retry-After`. `RATE_LIMIT_ENABLED`
+- **Control room.** Orders hang from a rail like dockets in a kitchen, and get longer while they wait.
+- **Metrics.** Prometheus format at `/metrics`. Alert on `dispatch_oldest_wait_seconds` first.
+
+## Settings
+
+Every setting, with its default, is in [`src/config.ts`](src/config.ts). The process refuses to start if one is wrong. The
+ones you must provide: `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET` (32 characters or more) and `PAYMENT_WEBHOOK_SECRET`.
+`EVAL_ENABLED=true` opens `POST /api/eval/actors` to anyone, so switch it off after judging.
+
+## Tests
+
+```
+npm test              # needs PostgreSQL (database tomato_test) and Redis; both are wiped
+npm run simulate      # 200 orders, 100 riders. Add: -- --orders 300 --url https://...
+npm run smoke -- https://your-app.example.com
+```
+
+`docker compose exec postgres createdb -U tomato tomato_test` creates the test database.
+
+A simulator run with 300 orders and 100 riders in 2 minutes, on one two-core machine with everything on it:
+
+```
+Delivered 300 of 300 in 420 s
+READY until a rider saw the offer: median 523 ms, p95 23774 ms (riders look about once a second)
+┌─────────────────┬───────┬────────┬────────┬────────┐
+│ (index)         │ calls │ p50 ms │ p95 ms │ max ms │
+├─────────────────┼───────┼────────┼────────┼────────┤
+│ eval/actors     │ 15    │ 127    │ 131    │ 131    │
+│ create order    │ 300   │ 7      │ 12     │ 19     │
+│ location ping   │ 8202  │ 3      │ 6      │ 25     │
+│ payment webhook │ 300   │ 4      │ 8      │ 24     │
+│ change status   │ 1200  │ 5      │ 10     │ 25     │
+│ list offers     │ 49217 │ 2      │ 5      │ 36     │
+│ accept offer    │ 300   │ 5      │ 11     │ 41     │
+│ go offline      │ 100   │ 2      │ 4      │ 13     │
+└─────────────────┴───────┴────────┴────────┴────────┘
+Database audit: 0 double assignments, fullest rider carried 2 (limit 2)
+PASS
+```
+
+The long tail is real: 100 riders with 2 slots hold 200 orders, so the rest wait until someone delivers.
+
+## Deploy
+
+`render.yaml` describes the whole setup for Render: New, Blueprint, choose the repository. Any host that runs a Docker
+image works too. Keep the app, PostgreSQL and Redis in one region, use plans that do not sleep, run
+`node scripts/migrate.ts` before each release, and `npm run smoke` after it.
+
+## Known limits
+
+- The ETA uses straight-line distance and typical speeds, not a street map or live traffic.
+- Refunds are marked (`REFUND_DUE`) but not sent to a provider.
+- Street tiles come from OpenFreeMap. If they cannot load, the map falls back to a plain 1 km grid.
+- One city. A second one would need its own dispatch zone.
+
+Design decisions, including how unclear points in the brief were read, are in [`docs/adr`](docs/adr).
