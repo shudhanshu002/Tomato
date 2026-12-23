@@ -292,6 +292,13 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
       'rider went silent before pickup, looking for another',
     );
     events.orderChanged(orderId);
+    // A quick release can reuse a job still scheduled for the original offer's deadline.
+    // Wake it after commit to avoid locking a job while holding the order lock.
+    await db.query(
+      `UPDATE dispatch_jobs SET run_at = clock_timestamp() WHERE order_id = $1
+       AND NOT EXISTS (SELECT 1 FROM offers WHERE order_id=$1 AND status='PENDING')`,
+      [orderId],
+    );
     events.dispatchNeeded();
   }
 

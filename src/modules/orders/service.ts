@@ -249,6 +249,7 @@ export function createOrders({ db }: Ctx, events: Events) {
     });
 
     events.orderChanged(id);
+    if (updated.rider_id && (to === 'PICKED_UP' || to === 'DELIVERED')) events.routeChanged(updated.rider_id);
     if (to === 'READY') events.dispatchNeeded();
     if (freed) events.slotFreed();
     return updated;
@@ -292,6 +293,21 @@ export function createOrders({ db }: Ctx, events: Events) {
     return rows.map((r) => ({ id: r.id, event: r.kind, at: r.at.toISOString() }));
   }
 
+  // Read both from one PostgreSQL snapshot so a new event cannot carry an older order's coordinates or ETA.
+  async function trackingState(id: string, afterId: number) {
+    type Change = { id: number; event: string; at: string };
+    const { rows } = await db.query<Order & { changes: Change[] }>(
+      `SELECT o.*, ARRAY(
+         SELECT json_build_object('id', e.id, 'event', e.kind, 'at', e.at)
+         FROM order_events e WHERE e.order_id=o.id AND e.id>$2 ORDER BY e.id
+       ) AS changes FROM orders o WHERE o.id=$1`,
+      [id, afterId],
+    );
+    if (!rows[0]) throw notFound('Order');
+    const { changes, ...order } = rows[0];
+    return { order, changes: changes.map((e) => ({ ...e, at: new Date(e.at).toISOString() })) };
+  }
+
   async function menu(restaurantId: string) {
     const { rowCount } = await db.query('SELECT 1 FROM restaurants WHERE id = $1', [restaurantId]);
     if (!rowCount) throw notFound('Restaurant');
@@ -327,6 +343,7 @@ export function createOrders({ db }: Ctx, events: Events) {
     forgetOldKeys,
     items,
     timeline,
+    trackingState,
     menu,
     saveMenu,
   };

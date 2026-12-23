@@ -296,6 +296,17 @@ test('release closes the assigned rider stream and revokes its ticket', async ()
     data += chunk.value;
   }
   await check(people.rider, 'DELETE', `${riderPath}/location`, 200);
+  // Sign-off clears the location while the order is still assigned. Release must then close the stream.
+  // The fallback ETA also changes because the last known position was at the restaurant.
+  while (!data.includes('event: eta') || !data.endsWith('\n\n')) {
+    const chunk = await reader.read();
+    expect(chunk.done).toBe(false);
+    data += chunk.value;
+  }
+  expect(data).toContain('event: location');
+  for (const line of data.slice(data.indexOf('event: location')).split('\n')) {
+    if (line.startsWith('data: ')) expect(JSON.parse(line.slice(6)).rider_location).toBeNull();
+  }
   await t.dispatch.releaseSilentRiders();
   expect((await reader.read()).done).toBe(true);
   expect((await fetch(url, { signal: AbortSignal.timeout(3000) })).status).toBe(404);

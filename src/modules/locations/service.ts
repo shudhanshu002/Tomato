@@ -1,5 +1,5 @@
 import type { Ctx } from '../../platform/context.ts';
-import { riderChannel } from '../../platform/events.ts';
+import { REFRESH_RIDER, riderChannel } from '../../platform/events.ts';
 import type { Point } from '../../platform/schemas.ts';
 
 const GEO = 'riders:geo';
@@ -49,6 +49,7 @@ local silent = redis.call('ZRANGEBYSCORE', KEYS[2], '-inf', ARGV[1], 'LIMIT', 0,
 if #silent > 0 then
   redis.call('ZREM', KEYS[1], unpack(silent))
   redis.call('ZREM', KEYS[2], unpack(silent))
+  for _, id in ipairs(silent) do redis.call('PUBLISH', ARGV[2] .. id, ARGV[3]) end
 end
 return silent`;
 
@@ -134,11 +135,13 @@ export function createLocations({ redis, config }: Ctx) {
   }
 
   /** End of shift. Takes effect now instead of after a minute of silence. */
-  const leave = (riderId: string) => redis.multi().zrem(GEO, riderId).zrem(SEEN, riderId).exec();
+  const leave = (riderId: string) =>
+    redis.multi().zrem(GEO, riderId).zrem(SEEN, riderId).publish(riderChannel(riderId), REFRESH_RIDER).exec();
 
   const online = () => redis.zrangebyscore(SEEN, `(${cutoff()}`, '+inf');
 
-  const sweep = async () => (await redis.eval(SWEEP, 2, GEO, SEEN, cutoff())) as string[];
+  const sweep = async () =>
+    (await redis.eval(SWEEP, 2, GEO, SEEN, cutoff(), riderChannel(''), REFRESH_RIDER)) as string[];
 
   async function onlinePositions(limit = 2000) {
     const ids = (await online()).slice(-limit);

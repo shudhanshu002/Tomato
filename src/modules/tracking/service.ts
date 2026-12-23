@@ -1,6 +1,6 @@
 import type { ServerResponse } from 'node:http';
 import type { Ctx } from '../../platform/context.ts';
-import { orderChannel, riderChannel } from '../../platform/events.ts';
+import { orderChannel, REFRESH_RIDER, riderChannel } from '../../platform/events.ts';
 import { metrics } from '../../platform/metrics.ts';
 import type { Point } from '../../platform/schemas.ts';
 import type { Locations, RiderPosition } from '../locations/service.ts';
@@ -10,7 +10,7 @@ import { isFinal, STATUSES, type Status } from '../orders/transitions.ts';
 import { estimate } from './eta.ts';
 import type { Hub } from './hub.ts';
 
-const REFRESH_MS = 10_000;
+const REFRESH_MS = 15_000;
 const ETA_STEP_S = 15;
 
 const isStatus = (event: string): event is Status => (STATUSES as readonly string[]).includes(event);
@@ -52,7 +52,7 @@ export function createTracking({ db, log }: Ctx, orders: Orders, locations: Loca
     let order: Order;
     let drops: Point[] = [];
     let rider: RiderPosition | null = null;
-    let etaSent: number | null = null; // the arrival time last sent, in ms
+    let etaSent: number | null = null; // last announced arrival, excluding intermediate GPS samples
     let held: RiderPosition | null = null;
     let closed = false;
     let leaveOrder = () => {};
@@ -75,7 +75,8 @@ export function createTracking({ db, log }: Ctx, orders: Orders, locations: Loca
     const send = (type: string, extra: object = {}) => {
       if (closed) return;
       const eta = estimate(order, rider, drops);
-      etaSent = eta === null ? null : Date.now() + eta * 1000;
+      const arrival = eta === null ? null : Date.now() + eta * 1000;
+      if (type !== 'location') etaSent = arrival;
       const data = {
         type,
         order_id: order.id,
@@ -85,11 +86,11 @@ export function createTracking({ db, log }: Ctx, orders: Orders, locations: Loca
         rider_location: rider && {
           lat: rider.lat,
           lng: rider.lng,
-          heading: rider.heading,
+          heading: rider.heading ?? null,
           at: new Date(rider.at).toISOString(),
         },
         eta_seconds: eta,
-        eta_at: etaSent === null ? null : new Date(etaSent).toISOString(),
+        eta_at: arrival === null ? null : new Date(arrival).toISOString(),
         at: new Date().toISOString(),
         ...extra,
       };
@@ -102,28 +103,36 @@ export function createTracking({ db, log }: Ctx, orders: Orders, locations: Loca
       if (Math.abs(Date.now() + eta * 1000 - etaSent) >= ETA_STEP_S * 1000) send('eta');
     };
 
-    const onPing = (message: string) => {
-      if (closed || !riderVisible(order)) return;
-      const next = JSON.parse(message) as RiderPosition;
-      // A phone on a weak connection reads slowly. It wants the latest position, not a backlog of old ones.
-      if (res.writableNeedDrain) {
-        held = next;
-        return;
-      }
-      rider = next;
-      const before = etaSent;
-      send('location', { lat: next.lat, lng: next.lng });
-      if (before !== null && etaSent !== null && Math.abs(etaSent - before) >= ETA_STEP_S * 1000) send('eta');
+    const sendLocation = () => {
+      send('location', { lat: rider?.lat ?? null, lng: rider?.lng ?? null });
+      sendEtaIfMoved();
     };
-    res.on('drain', () => {
-      if (!held) return;
-      const latest = JSON.stringify(held);
+    // Send the snapshot first and keep just the latest GPS sample while a client is slow.
+    const flush = () => {
+      if (closed || !ready || working || res.writableNeedDrain || !held) return;
+      const latest = held;
       held = null;
-      onPing(latest);
-    });
+      if (!riderVisible(order) || (rider && latest.at < rider.at)) return;
+      rider = latest;
+      sendLocation();
+    };
+    res.on('drain', flush);
+    const requestRefresh = () => {
+      if (ready) void refresh();
+      else again = true;
+    };
+    const onPing = (message: string) => {
+      if (closed) return;
+      if (message === REFRESH_RIDER) {
+        held = null;
+        return requestRefresh();
+      }
+      held = JSON.parse(message) as RiderPosition;
+      flush();
+    };
 
     const load = async () => {
-      const next = await orders.get(orderId);
+      const { order: next, changes } = await orders.trackingState(orderId, lastEvent);
       // A released rider must never follow the replacement rider's location.
       if (viewerRiderId && next.rider_id !== viewerRiderId) return close();
       const wanted = riderVisible(next) ? next.rider_id : null;
@@ -132,16 +141,16 @@ export function createTracking({ db, log }: Ctx, orders: Orders, locations: Loca
         leaveRider = () => {};
         watchedRider = wanted;
         rider = null;
+        held = null;
         if (wanted) {
-          order = next;
           const leave = await hub.subscribe(riderChannel(wanted), onPing);
           if (closed) return leave();
           leaveRider = leave;
-          rider ??= await riderOf(next);
         }
       }
-      drops = await otherDrops(next);
+      [rider, drops] = await Promise.all([riderOf(next), otherDrops(next)]);
       order = next;
+      return changes;
     };
 
     // Changes are handled one after the other. Several arriving together need only one more look.
@@ -156,17 +165,19 @@ export function createTracking({ db, log }: Ctx, orders: Orders, locations: Loca
       try {
         do {
           again = false;
-          await load();
-          if (closed) return;
-          const news = await orders.timeline(orderId, lastEvent);
-          if (closed) return;
+          const previous = rider?.at;
+          const news = await load();
+          if (closed || !news) return;
           // One message per change, even when two came so close together that we only looked once.
           for (const { id, event, at } of news) {
             lastEvent = id;
             if (isStatus(event)) shown = event;
             send('status', { status: shown, event, at });
           }
-          if (!news.length) sendEtaIfMoved();
+          if (!news.length) {
+            if (previous !== rider?.at) sendLocation();
+            else sendEtaIfMoved();
+          }
           if (isFinal(order.status)) {
             send('end');
             close();
@@ -176,6 +187,7 @@ export function createTracking({ db, log }: Ctx, orders: Orders, locations: Loca
         log.warn({ err, order_id: orderId }, 'tracking refresh failed');
       } finally {
         working = false;
+        flush();
       }
     };
 
@@ -193,17 +205,12 @@ export function createTracking({ db, log }: Ctx, orders: Orders, locations: Loca
 
     try {
       // Listen first, then read. The other way round, a change in between would be lost.
-      const leave = await hub.subscribe(orderChannel(orderId), () => {
-        if (ready) void refresh();
-        else again = true;
-      });
+      const leave = await hub.subscribe(orderChannel(orderId), requestRefresh);
       if (closed) return leave();
       leaveOrder = leave;
-      // Timeline before order: a change in between is then sent twice, which is harmless, and never skipped.
-      const timeline = await orders.timeline(orderId);
+      const timeline = await load();
+      if (closed || !timeline) return;
       lastEvent = timeline.at(-1)?.id ?? 0;
-      await load();
-      if (closed) return;
       shown = order!.status;
       send('snapshot', { order: toView(order!), timeline: timeline.map(({ event, at }) => ({ event, at })) });
       if (isFinal(order!.status)) {
@@ -212,6 +219,7 @@ export function createTracking({ db, log }: Ctx, orders: Orders, locations: Loca
       }
       ready = true;
       if (again) void refresh();
+      else flush();
     } catch (err) {
       log.error({ err, order_id: orderId }, 'could not start a tracking stream');
       close(); // the browser reconnects by itself

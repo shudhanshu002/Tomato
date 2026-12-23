@@ -17,6 +17,7 @@ export function trackingRoutes(app: App, tracking: Tracking, orders: Orders, tok
         description: [
           'Sends `snapshot` at once, then `status`, `location` and `eta` as they happen, and `end` when the order is finished.',
           'Every event carries `status`, `rider_location`, `eta_seconds` and `eta_at`.',
+          'A null location clears the map marker. The stream sends a heartbeat comment every 15 seconds. Reconnect for a fresh snapshot and timeline.',
           'Sign in with a bearer token. Browsers, which cannot send headers here, use `?ticket=` from `POST /api/orders/{id}/track-ticket`.',
           '`?token=` with a normal token also works, but a ticket is safer because URLs end up in logs.',
         ].join('\n\n'),

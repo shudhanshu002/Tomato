@@ -132,7 +132,7 @@ ticket from `POST /api/orders/:id/track-ticket` and open `?ticket=...`.
 | ---------- | --------------------------------------------------------------------------------------------- |
 | `snapshot` | Straight after connecting, and after every reconnect. Adds `order` and `timeline`.            |
 | `status`   | Every step: `event` is `PAID`, `ACCEPTED`, `READY`, `ASSIGNED`, `PICKED_UP`, `DELIVERED`, ... |
-| `location` | The rider moved                                                                               |
+| `location` | The rider moved or went offline. Clear the map marker when `rider_location` is null.          |
 | `eta`      | The expected arrival shifted by 15 seconds or more                                            |
 | `end`      | The order is finished and the stream closes                                                   |
 
@@ -144,6 +144,33 @@ data: {"type":"location","order_id":"ord_...","status":"PICKED_UP","rider_id":"r
 ```
 
 (Each event is one `data:` line. It is wrapped here to fit.)
+
+The stream sends a heartbeat comment every 15 seconds and checks for missed changes. On reconnect,
+replace the local timeline with the new snapshot. A browser should request a fresh ticket first.
+When an assignment changes, the customer's stream follows the new rider and the former rider's stream closes.
+After delivery or cancellation the final event has a null rider location and null ETA.
+
+### How the ETA changes
+
+Tomato estimates road distance as 1.35 times the straight-line distance. It uses a smoothed rider speed
+clamped to 10–30 km/h, with an 18 km/h fallback for stationary or missing samples. Before pickup it includes
+kitchen preparation, dispatch or travel to the restaurant, and a two-minute handover. After pickup it includes
+closer stops in the same bag and one minute per earlier drop. Other customers' addresses stay private.
+
+Every location event carries the latest estimate. A separate `eta` event fires when the predicted arrival
+has moved by at least 15 seconds since the last snapshot, status or ETA announcement. Small changes count
+toward that threshold. Pickup and delivery of another order on the route trigger an immediate recalculation.
+
+Run `npm test -- test/live.test.ts test/eta.test.ts --reporter=verbose` against disposable test stores.
+The [stream tests](test/live.test.ts) cover HTTP delivery across API instances, slow readers, reconnects,
+privacy, reassignment, missed notifications and subscription cleanup. The [ETA tests](test/eta.test.ts)
+check the calculations against known distances and times.
+
+In a separate local check, one API instance ingested 50 sequential HTTP pings while another served
+20 SSE connections for the same order. All 1,000 location events arrived in sequence. Time from starting
+each HTTP request to decoding its SSE event was 5.7 ms at the median, 9.1 ms at p95 and 11.3 ms at the
+maximum. The open-stream gauge returned to zero after delivery. This check used localhost with no
+external load balancer or mobile network.
 
 ## Placing an order
 

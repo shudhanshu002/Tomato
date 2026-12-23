@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from 'vitest';
 import type { Role } from '../src/modules/identity/tokens.ts';
 import type { Status } from '../src/modules/orders/transitions.ts';
 import { sign } from '../src/modules/payments/signature.ts';
-import { type Actor, NEAR, SECRET, startApp, type TestApp } from './harness.ts';
+import { type Actor, NEAR, SECRET, startApp, type TestApp, until } from './harness.ts';
 
 // Both axes follow this order. Expectations come from the brief, independent of rolesFor().
 // READY has an assigned rider. CANCELLED was cancelled before assignment.
@@ -108,6 +108,15 @@ async function setup(from: Status, paid = true, assign = true) {
   const rider = actors.rider;
   const path = `/api/riders/${rider.id}`;
   expect((await t.call('POST', `${path}/location`, rider.token, NEAR)).status).toBe(200);
+  // The worker uses the database clock. Verify the specific job is due before driving it manually.
+  await until(async () => {
+    const { rows } = await t.ctx.db.query(
+      'SELECT run_at <= clock_timestamp() AS due FROM dispatch_jobs WHERE order_id=$1',
+      [id],
+    );
+    expect(rows).toHaveLength(1);
+    return rows[0].due;
+  }, 1000);
   // Completed jobs are discarded on the next worker step.
   let step = await t.dispatch.step();
   while (step === 'closed') step = await t.dispatch.step();
