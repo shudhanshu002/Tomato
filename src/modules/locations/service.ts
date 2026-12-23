@@ -110,6 +110,9 @@ export function createLocations({ redis, config }: Ctx) {
     };
   }
 
+  /** End of shift. Takes effect now instead of after a minute of silence. */
+  const leave = (riderId: string) => redis.multi().zrem(GEO, riderId).zrem(SEEN, riderId).exec();
+
   const online = () => redis.zrangebyscore(SEEN, `(${cutoff()}`, '+inf');
 
   const sweep = async () => (await redis.eval(SWEEP, 2, GEO, SEEN, cutoff())) as string[];
@@ -124,7 +127,7 @@ export function createLocations({ redis, config }: Ctx) {
     });
   }
 
-  return { ping, nearest, position, online, sweep, onlinePositions };
+  return { ping, leave, nearest, position, online, sweep, onlinePositions };
 }
 
 export type Locations = ReturnType<typeof createLocations>;

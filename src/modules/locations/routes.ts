@@ -36,4 +36,23 @@ export function locationRoutes(app: App, locations: Locations, guard: Guard) {
       return { ok: true };
     },
   );
+
+  app.delete(
+    '/api/riders/:id/location',
+    {
+      onRequest: guard('rider'),
+      schema: {
+        tags: ['riders'],
+        summary: 'Go offline',
+        security: [{ bearer: [] }],
+        params: z.object({ id: z.string() }),
+        response: { 200: z.object({ ok: z.boolean() }) },
+      },
+    },
+    async (req) => {
+      if (currentUser(req).id !== req.params.id) throw forbidden('You can only end your own shift');
+      await locations.leave(req.params.id);
+      return { ok: true };
+    },
+  );
 }
