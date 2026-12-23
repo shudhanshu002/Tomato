@@ -239,7 +239,7 @@ test('ops counts the complete window by UTC hour, restaurant and reason beyond 5
   const res = await t.call('GET', '/api/ops/delays', admin);
   expect(res.status).toBe(200);
   const { rows } = await t.ctx.db.query(
-    `SELECT date_trunc('hour',created_at) AS hour,count(*) AS orders FROM orders WHERE status<>'CANCELLED' GROUP BY 1 ORDER BY 1`,
+    `SELECT date_trunc('hour',created_at,'UTC') AS hour,count(*) AS orders FROM orders WHERE status<>'CANCELLED' GROUP BY 1 ORDER BY 1`,
   );
   expect(res.body.hourly).toMatchObject(rows.map((r) => ({ hour: r.hour.toISOString(), orders: r.orders })));
   expect(res.body.orders).toBeGreaterThan(5001);
