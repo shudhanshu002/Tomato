@@ -85,7 +85,13 @@ function acceptAliases(body: unknown) {
   if (!Array.isArray(items)) return;
   for (const i of items) {
     if (typeof i === 'object' && i !== null) {
-      rename(i, { qty: 'quantity', unit_price: 'price', unitPrice: 'price', menuItemId: 'menu_item_id' });
+      rename(i, {
+        qty: 'quantity',
+        unit_price: 'price',
+        unitPrice: 'price',
+        menuItemId: 'menu_item_id',
+        item_id: 'menu_item_id',
+      });
     }
   }
 }

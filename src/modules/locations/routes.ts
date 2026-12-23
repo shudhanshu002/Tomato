@@ -9,6 +9,12 @@ export function locationRoutes(app: App, locations: Locations, guard: Guard) {
     '/api/riders/:id/location',
     {
       onRequest: guard('rider'),
+      preValidation: async (req) => {
+        const body = req.body as Record<string, unknown> | null | undefined;
+        if (typeof body !== 'object' || body === null) return;
+        body.lat ??= body.latitude;
+        body.lng ??= body.longitude ?? body.lon;
+      },
       schema: {
         tags: ['riders'],
         summary: 'Report where you are, every 5 seconds',

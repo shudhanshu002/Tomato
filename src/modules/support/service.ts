@@ -31,7 +31,7 @@ const BECAUSE: Record<DelayReason, string> = {
   NO_RIDER_AVAILABLE: 'The food is ready, but no rider nearby has been free to collect it.',
   OFFERS_UNANSWERED: 'We asked nearby riders, and it took more than one try to find someone.',
   RIDER_SLOW_TO_PICKUP: 'The rider took longer than expected to reach the restaurant.',
-  RIDER_OFFLINE: 'We lost contact with the rider for a while, and our team has been alerted.',
+  RIDER_OFFLINE: 'We have not heard from the rider for a while.',
   SLOW_TRIP: 'The ride is taking longer than expected.',
   ON_TIME: '',
 };

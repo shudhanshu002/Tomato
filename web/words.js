@@ -9,7 +9,7 @@ export const STEP = {
   PICKED_UP: 'Picked up',
   DELIVERED: 'Delivered',
   CANCELLED: 'Cancelled',
-  REFUND_DUE: 'Refund started',
+  REFUND_DUE: 'Refund due',
 };
 
 export const WHY = {

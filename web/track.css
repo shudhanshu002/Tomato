@@ -76,3 +76,16 @@
     min-height: 0;
   }
 }
+
+#cancel {
+  align-self: flex-start;
+  margin-top: 18px;
+  padding: 6px 0;
+  border: 0;
+  background: none;
+  text-decoration: underline;
+}
+
+#cancel[data-sure="yes"] {
+  color: var(--tomato);
+}

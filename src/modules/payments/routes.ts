@@ -19,6 +19,8 @@ export function paymentRoutes(parent: App, payments: Payments, config: Config) {
     app.post(
       '/api/payments/webhook',
       {
+        // The schema below is for the docs. The body is still raw bytes here, and is checked after its signature.
+        validatorCompiler: () => (data) => ({ value: data }),
         schema: {
           tags: ['payments'],
           summary: 'Signed events from the payment provider',
@@ -26,6 +28,8 @@ export function paymentRoutes(parent: App, payments: Payments, config: Config) {
             'Header `X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>`. ' +
             'Body `{"id", "type": "payment.succeeded", "data": {"order_id", "amount"}}`. ' +
             'Repeating an event returns 200 with `duplicate: true` and changes nothing.',
+          headers: z.object({ 'x-signature': z.string() }),
+          body: succeeded,
           response: { 200: z.object({ received: z.boolean(), duplicate: z.boolean() }) },
         },
       },

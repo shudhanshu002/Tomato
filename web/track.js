@@ -42,7 +42,7 @@ function sentence() {
     case 'DELIVERED':
       return 'Enjoy your meal.';
     case 'CANCELLED':
-      return now.payment_status === 'REFUND_DUE' ? 'Your refund is on its way.' : 'You were not charged.';
+      return now.payment_status === 'REFUND_DUE' ? 'You will get your money back.' : 'You were not charged.';
   }
 }
 
@@ -55,6 +55,7 @@ function draw() {
   const title = headline();
   setText($('headline'), title);
   setText($('sentence'), sentence());
+  $('cancel').hidden = now.status !== 'PLACED' && now.status !== 'ACCEPTED';
   document.title = `${title} · Tomato`;
 }
 
@@ -148,6 +149,28 @@ function retry(attempt) {
   setText($('offline'), 'Connection lost. Reconnecting…');
   setTimeout(() => listen(attempt + 1), Math.min(1000 * 2 ** attempt, 15000));
 }
+
+/** Asks once more in place, so a stray tap cannot throw dinner away. */
+$('cancel').onclick = async () => {
+  const button = $('cancel');
+  if (button.dataset.sure !== 'yes') {
+    button.dataset.sure = 'yes';
+    button.textContent = 'Tap again to cancel the order';
+    setTimeout(() => {
+      button.dataset.sure = '';
+      button.textContent = 'Cancel order';
+    }, 4000);
+    return;
+  }
+  button.disabled = true;
+  try {
+    await api(`/api/orders/${orderId}/status`, { body: { status: 'CANCELLED' } }); // the stream shows the result
+  } catch (err) {
+    setText($('offline'), err.message);
+  } finally {
+    button.disabled = false;
+  }
+};
 
 if (!session.token) await signIn($('gate'));
 $('order').hidden = false;
