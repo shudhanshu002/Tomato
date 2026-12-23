@@ -264,33 +264,53 @@ npm run pay -- ord_... 240                       # play the payment provider for
 
 `docker compose exec postgres createdb -U tomato tomato_test` creates the test database.
 
-A simulator run with 300 orders and 100 riders in 2 minutes, on one two-core machine with everything on it:
+### Dispatch load test
 
-```
-Delivered 300 of 300 in 420 s
-READY until a rider saw the offer: median 523 ms, p95 23774 ms (riders look about once a second)
-┌─────────────────┬───────┬────────┬────────┬────────┐
-│ (index)         │ calls │ p50 ms │ p95 ms │ max ms │
-├─────────────────┼───────┼────────┼────────┼────────┤
-│ eval/actors     │ 15    │ 127    │ 131    │ 131    │
-│ create order    │ 300   │ 7      │ 12     │ 19     │
-│ location ping   │ 8202  │ 3      │ 6      │ 25     │
-│ payment webhook │ 300   │ 4      │ 8      │ 24     │
-│ change status   │ 1200  │ 5      │ 10     │ 25     │
-│ list offers     │ 49217 │ 2      │ 5      │ 36     │
-│ accept offer    │ 300   │ 5      │ 11     │ 41     │
-│ go offline      │ 100   │ 2      │ 4      │ 13     │
-└─────────────────┴───────┴────────┴────────┴────────┘
-Database audit: 0 double assignments, fullest rider carried 2 (limit 2)
-PASS
+To reproduce the two local runs, start the API and worker with evaluation actors enabled on isolated
+PostgreSQL and Redis stores. Set the simulator's `DATABASE_URL` to the API database for the audit.
+Use the same payment webhook secret on both sides. Run each command against its own empty environment.
+
+```sh
+npm run simulate -- --orders 300 --riders 100 --minutes 2
+npm run simulate -- --orders 300 --riders 100 --minutes 2 --speed 30 --ignore 0 --finish-seconds 5
 ```
 
-The same run also passes with one of two workers killed (`kill -9`) or Redis wiped half way. PostgreSQL is the only part
-whose loss stops orders, and the service recovers by itself when it returns. Without Redis, orders still work at full speed,
-and dispatch and moving dots resume when it is back. One process takes about 2,700 pings a second on the same machine;
-2,000 riders send 400.
+Each run used 100 moving riders with two slots each, 15 restaurants and 75 customers. Both used
+the regular queue worker, 30-second offer expiry and rate limits. The default run submitted orders
+over 120 seconds with 10× travel speed and a 10% chance of ignoring each offer. The second run
+submitted them over 115 seconds, allowed five seconds for preparation and acceptance, used 30× travel
+speed and accepted every offer. The two runs overlapped on one development machine with separate
+databases. These are individual measurements with randomized routes.
 
-The long tail is real: 100 riders with 2 slots hold 200 orders, so the rest wait until someone delivers.
+| PostgreSQL measurement | Default | Faster travel, all offers answered |
+| --- | ---: | ---: |
+| Placed / READY by 120 s | 300 / 296 | 300 / 300 |
+| Assigned / delivered by 120 s | 257 / 66 | 300 / 212 |
+| Time of last assignment | 176.64 s | 117.27 s |
+| READY to first offer, median / p95 | 27 ms / 21,024 ms | 24 ms / 44 ms |
+| READY to assignment, median / p95 | 659 ms / 31,202 ms | 454 ms / 936 ms |
+| READY to assignment, p99 / max | 41,961 ms / 60,690 ms | 1,015 ms / 1,246 ms |
+| Assigned within 1 s / 5 s of READY | 215 / 225 | 295 / 300 |
+| Expired offers | 33 | 0 |
+| Final deliveries / time of last delivery | 300 / 398.69 s | 300 / 183.35 s |
+| Duplicate assignments / capacity violations | 0 / 0 | 0 / 0 |
+| Peak load per rider / configured capacity | 2 / 2 | 2 / 2 |
+| Unreleased slots after delivery | 0 | 0 |
+
+The default run filled all 200 slots. Pending offers reserve capacity until acceptance or expiry.
+Of 300 orders, 31 had one expired offer and one had two. Even among the 268 orders without an
+expiry, p95 assignment time was 21.8 seconds. Faster turnover and prompt responses both affect
+latency. The second run changes both conditions, so it cannot isolate their individual effects.
+
+The window starts at the first stored order. Assignment means the rider accepted the offer.
+Latency uses PostgreSQL timestamps and nearest-rank percentiles across all 300 orders, including
+those assigned after the window. The simulator continues through delivery, allowing up to five
+extra minutes after the last READY response. Its pass check covers completion and data integrity.
+Use the separate window counts to judge any two-minute assignment target.
+
+[The database audit](scripts/dispatch-audit.ts) matches each order to its accepted offer and
+assignment event, replays overlapping assignments against each rider's capacity, and checks for
+unreleased slots. Without database access the simulator reports client observations only.
 
 ## Deploy
 

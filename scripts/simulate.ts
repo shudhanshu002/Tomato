@@ -3,6 +3,7 @@ import pg from 'pg';
 import { sign } from '../src/modules/payments/signature.ts';
 import { distanceM, offset } from '../src/platform/geo.ts';
 import type { Point } from '../src/platform/schemas.ts';
+import { auditDispatch, latencyStats } from './dispatch-audit.ts';
 
 /*
  * A lunch rush, played through the public API only.
@@ -20,6 +21,7 @@ const { values: args } = parseArgs({
     riders: { type: 'string', default: '100' },
     restaurants: { type: 'string', default: '15' },
     minutes: { type: 'string', default: '2' },
+    'finish-seconds': { type: 'string', default: '0' }, // Leave time for the last restaurant to prepare food.
     near: { type: 'string', default: '18.5204,73.8567' },
     ignore: { type: 'string', default: '0.1' }, // share of offers a rider never answers
     speed: { type: 'string', default: '10' }, // riders ride this many times faster than real life
@@ -27,7 +29,19 @@ const { values: args } = parseArgs({
   },
 });
 const ORDERS = Number(args.orders);
-const SPREAD_MS = Number(args.minutes) * 60_000;
+for (const field of ['orders', 'riders', 'restaurants'] as const) {
+  const n = Number(args[field]);
+  if (!Number.isSafeInteger(n) || n < 1) throw new Error(`Invalid --${field}`);
+}
+for (const value of [args.minutes, args.speed]) {
+  if (!Number.isFinite(Number(value)) || Number(value) <= 0)
+    throw new Error('Minutes and speed must be positive');
+}
+if (!(Number(args.ignore) >= 0 && Number(args.ignore) < 1))
+  throw new Error('Ignore must be between 0 and 1 (exclusive of 1)');
+const WINDOW_MS = Number(args.minutes) * 60_000;
+const SPREAD_MS = WINDOW_MS - Number(args['finish-seconds']) * 1000;
+if (!(SPREAD_MS > 0 && SPREAD_MS <= WINDOW_MS)) throw new Error('Invalid --finish-seconds');
 const [lat = 0, lng = 0] = args.near.split(',').map(Number);
 const CENTRE = { lat, lng };
 const METRES_PER_S = 6 * Number(args.speed);
@@ -38,7 +52,11 @@ const scatter = (metres: number) =>
 
 const latency = new Map<string, number[]>();
 const failures = new Map<string, number>();
-const note = (name: string, ms: number) => latency.set(name, [...(latency.get(name) ?? []), ms]);
+const note = (name: string, ms: number) => {
+  const samples = latency.get(name) ?? [];
+  samples.push(ms);
+  latency.set(name, samples);
+};
 
 interface Reply {
   status: number;
@@ -68,8 +86,7 @@ async function call(
     });
     const json = await res.json();
     note(name, performance.now() - started);
-    if (res.status >= 500)
-      failures.set(`${name} ${res.status}`, (failures.get(`${name} ${res.status}`) ?? 0) + 1);
+    if (!res.ok) failures.set(`${name} ${res.status}`, (failures.get(`${name} ${res.status}`) ?? 0) + 1);
     return { status: res.status, body: json };
   } catch (err) {
     const key = `${name} ${(err as Error).name}`;
@@ -91,7 +108,7 @@ interface Actor {
   id: string;
   token: string;
 }
-const actors: { riders: Actor[]; restaurants: Actor[]; customers: Actor[] } = {
+const actors: { riders: (Actor & { capacity: number })[]; restaurants: Actor[]; customers: Actor[] } = {
   riders: [],
   restaurants: [],
   customers: [],
@@ -111,17 +128,21 @@ await Promise.all(
   }),
 );
 console.log(
-  `${ORDERS} orders and ${actors.riders.length} riders over ${args.minutes} min against ${args.url}`,
+  `${ORDERS} orders and ${actors.riders.length} riders over ${args.minutes} min against ${args.url} (${SPREAD_MS / 1000}s submissions, ${args.speed}x travel, ${Number(args.ignore) * 100}% ignore)`,
 );
 
+if (actors.riders.length !== Number(args.riders) || actors.riders.some((r) => r.capacity !== 2))
+  throw new Error('The evaluation API did not return the requested fleet with two slots each');
 let finished = false;
 const readyAt = new Map<string, number>();
 const offeredAt = new Map<string, number>();
+const acceptedAt = new Map<string, number>();
+let peak = 0;
 const holders = new Map<string, string>(); // order -> rider, as the riders themselves saw it
 const violations: string[] = [];
 const delivered = new Set<string>();
 
-async function ride(rider: Actor) {
+async function ride(rider: Actor & { capacity: number }) {
   let at: Point = scatter(3000);
   let goal: Point = scatter(3000);
   const bag: { order: string; pickup: Point; dropoff: Point; collected: boolean }[] = [];
@@ -147,7 +168,7 @@ async function ride(rider: Actor) {
   while (!finished) {
     await sleep(700 + Math.random() * 300);
     const arrived = move();
-    if (Date.now() - lastPing > 5000) void sendPing();
+    if (Date.now() - lastPing > 5000) await sendPing();
 
     const { body } = await call('list offers', 'GET', `/api/riders/${rider.id}/offers`, rider.token);
     for (const offer of body?.offers ?? []) {
@@ -165,8 +186,10 @@ async function ride(rider: Actor) {
       const holder = holders.get(offer.order_id);
       if (holder) violations.push(`${offer.order_id} accepted by ${holder} and ${rider.id}`);
       holders.set(offer.order_id, rider.id);
+      acceptedAt.set(offer.order_id, Date.now());
       bag.push({ order: offer.order_id, pickup: offer.pickup, dropoff: offer.dropoff, collected: false });
-      if (bag.length > 2) violations.push(`${rider.id} is carrying ${bag.length}`);
+      peak = Math.max(peak, bag.length);
+      if (bag.length > rider.capacity) violations.push(`${rider.id} is carrying ${bag.length}`);
     }
 
     const next = bag.find((b) => !b.collected) ?? bag[0];
@@ -232,9 +255,17 @@ async function order(i: number) {
 
 const started = Date.now();
 const fleet = actors.riders.map(ride);
+const cutoff = setTimeout(() => {
+  console.log('Client observations at end of test window:', {
+    placed: placed.length,
+    ready: readyAt.size,
+    assigned: acceptedAt.size,
+    delivered: delivered.size,
+  });
+}, WINDOW_MS);
 const progress = setInterval(() => {
   console.log(
-    `  ${Math.round((Date.now() - started) / 1000)} s: ${placed.length} placed, ${delivered.size} delivered`,
+    `  ${Math.round((Date.now() - started) / 1000)} s: ${placed.length} placed, ${acceptedAt.size} assigned, ${delivered.size} delivered`,
   );
 }, 15_000);
 
@@ -242,60 +273,47 @@ await Promise.all(Array.from({ length: ORDERS }, (_, i) => order(i)));
 const giveUp = Date.now() + 5 * 60_000;
 while (delivered.size < placed.length && Date.now() < giveUp) await sleep(250);
 clearInterval(progress);
+clearTimeout(cutoff);
 finished = true;
 await Promise.all(fleet);
 
-const pct = (list: number[], p: number) => {
-  const sorted = [...list].sort((a, b) => a - b);
-  return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))] ?? 0;
-};
-const waits = [...offeredAt].flatMap(([id, at]) =>
-  readyAt.has(id) ? [Math.max(0, at - readyAt.get(id)!)] : [],
-);
+const waits = (times: Map<string, number>) =>
+  [...times].flatMap(([id, at]) => (readyAt.has(id) ? [Math.max(0, at - readyAt.get(id)!)] : []));
 console.log(
   `\nDelivered ${delivered.size} of ${placed.length} in ${Math.round((Date.now() - started) / 1000)} s`,
 );
-console.log(
-  `READY until a rider saw the offer: median ${Math.round(pct(waits, 0.5))} ms, p95 ${Math.round(pct(waits, 0.95))} ms (riders look about once a second)`,
-);
-console.table(
-  Object.fromEntries(
-    [...latency].map(([name, list]) => [
-      name,
-      {
-        calls: list.length,
-        'p50 ms': Math.round(pct(list, 0.5)),
-        'p95 ms': Math.round(pct(list, 0.95)),
-        'max ms': Math.round(Math.max(...list)),
-      },
-    ]),
-  ),
-);
+console.log(`Riders confirmed ${acceptedAt.size} assignments, peak load ${peak}`);
+console.log('Client latency in ms from READY response');
+console.table({ sawOffer: latencyStats(waits(offeredAt)), confirmed: latencyStats(waits(acceptedAt)) });
+console.log('HTTP latency in ms');
+console.table(Object.fromEntries([...latency].map(([name, list]) => [name, latencyStats(list)])));
 
-// With database access, count again from the raw rows instead of trusting what the riders saw.
 if (process.env.DATABASE_URL) {
   const db = new pg.Client({ connectionString: process.env.DATABASE_URL });
   await db.connect();
-  const twice = await db.query(
-    `SELECT order_id FROM offers WHERE status = 'ACCEPTED' AND order_id = ANY($1) GROUP BY 1 HAVING count(*) > 1`,
-    [placed],
-  );
-  // Replays every assignment and delivery in time order to find each rider's fullest moment.
-  const load = await db.query(
-    `SELECT max(carrying)::int AS most FROM (
-       SELECT sum(n) OVER (PARTITION BY rider_id ORDER BY at, n) AS carrying FROM (
-         SELECT rider_id, assigned_at AS at, 1 AS n FROM orders WHERE id = ANY($1) AND rider_id IS NOT NULL
-         UNION ALL
-         SELECT rider_id, delivered_at, -1 FROM orders WHERE id = ANY($1) AND delivered_at IS NOT NULL) moves) x`,
-    [placed],
-  );
-  await db.end();
-  if (twice.rowCount) violations.push(`${twice.rowCount} orders with two accepted offers in the database`);
-  if (load.rows[0].most > 2) violations.push(`a rider held ${load.rows[0].most} orders in the database`);
-  console.log(
-    `Database audit: ${twice.rowCount} double assignments, fullest rider carried ${load.rows[0].most} (limit 2)`,
-  );
+  try {
+    const audit = await auditDispatch(db, placed, WINDOW_MS);
+    console.log('Database counts at end of test window from first order', audit.window);
+    console.log(
+      'Last assignment and delivery in seconds from first order',
+      audit.lastAssignmentMs / 1000,
+      audit.lastDeliveryMs / 1000,
+    );
+    console.log('Database latency in ms from READY');
+    console.table(audit.latencyMs);
+    console.log('Database audit', audit.checks);
+    if (!audit.ok) violations.push('Database audit failed');
+  } finally {
+    await db.end();
+  }
 }
+if (
+  acceptedAt.size !== ORDERS ||
+  readyAt.size !== ORDERS ||
+  offeredAt.size !== ORDERS ||
+  placed.length !== ORDERS
+)
+  violations.push('Incomplete order, offer or acceptance history');
 
 if (failures.size) console.log('Failed requests:', Object.fromEntries(failures));
 if (violations.length) console.log('RULES BROKEN:\n', violations.join('\n '));

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
+import { auditDispatch, latencyStats } from '../scripts/dispatch-audit.ts';
 import { sign } from '../src/modules/payments/signature.ts';
 import { distanceM, offset } from '../src/platform/geo.ts';
 import { type Actor, NEAR, SECRET, sleep, startApp, type TestApp, until } from './harness.ts';
@@ -331,4 +332,47 @@ test('search expands to 6 km then 10 km and stops at the configured boundary', a
   await decline(b);
   expect(await step()).toBe('no_rider');
   expect(await offers(c)).toEqual([]);
+});
+
+test('the simulator reports nearest-rank latency and keeps missing samples visible', () => {
+  expect(latencyStats([])).toEqual({ samples: 0, p50: null, p95: null, p99: null, max: null });
+  expect(latencyStats(Array.from({ length: 100 }, (_, i) => 100 - i))).toEqual({
+    samples: 100,
+    p50: 50,
+    p95: 95,
+    p99: 99,
+    max: 100,
+  });
+});
+
+test('the simulator catches duplicate assignment events and overloaded riders after delivery', async () => {
+  const rider = (await riders(1))[0]!;
+  await ping(rider, 25);
+  const ids = [await readyOrder(), await readyOrder()];
+  for (const id of ids) {
+    expect(await t.dispatch.step()).toBe('offered');
+    const offer = (await offers(rider)).find((o) => o.order_id === id)!;
+    expect((await accept(rider, offer.offer_id)).status).toBe(200);
+  }
+  const audit = () => auditDispatch(t.ctx.db, ids, 120000);
+  expect((await audit()).ok).toBe(false);
+  for (const id of ids) {
+    expect((await move(id, 'PICKED_UP', rider)).status).toBe(200);
+    expect((await move(id, 'DELIVERED', rider)).status).toBe(200);
+  }
+  expect(await audit()).toMatchObject({
+    ok: true,
+    window: { placed: 2, ready: 2, assigned: 2, delivered: 2 },
+    checks: { peak: 2, overCapacity: 0, duplicates: 0, outstanding: 0 },
+    latencyMs: { assignment: { samples: 2 } },
+  });
+  expect((await auditDispatch(t.ctx.db, [...ids, 'missing'], 120000)).ok).toBe(false);
+  // Corrupt the isolated fixture after both slots have been released.
+  await t.ctx.db.query('UPDATE riders SET capacity=1 WHERE id=$1', [rider.id]);
+  expect(await audit()).toMatchObject({ ok: false, checks: { peak: 2, overCapacity: 1 } });
+  await t.ctx.db.query(`INSERT INTO order_events(order_id,actor_id,kind) VALUES ($1,$2,'ASSIGNED')`, [
+    ids[0],
+    rider.id,
+  ]);
+  expect(await audit()).toMatchObject({ ok: false, checks: { duplicates: 1, invalid: 1 } });
 });
