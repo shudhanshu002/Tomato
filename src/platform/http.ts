@@ -28,8 +28,6 @@ export type App = FastifyInstance<
   ZodTypeProvider
 >;
 
-const hideTicket = (url = '') => url.replace(/([?&](?:ticket|token)=)[^&]+/g, '$1hidden');
-
 export async function createHttp(config: Config): Promise<App> {
   const app = Fastify({
     bodyLimit: 100 * 1024,
@@ -65,7 +63,7 @@ export async function createHttp(config: Config): Promise<App> {
     const entry = {
       request_id: req.id,
       method: req.method,
-      url: hideTicket(req.url),
+      url: req.url.split('?')[0],
       status: reply.statusCode,
       ms: Math.round(reply.elapsedTime * 10) / 10,
       user: req.user?.id,
@@ -87,14 +85,20 @@ export async function createHttp(config: Config): Promise<App> {
       },
     },
   });
-  const origins = config.CORS_ORIGINS.split(',').filter(Boolean);
+  const origins = config.CORS_ORIGINS.split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
   await app.register(cors, { origin: origins.length ? origins : false });
 
   // Every route can fail in the same few ways, so the docs learn about it here, once.
   app.addHook('onRoute', (route) => {
     if (!route.schema || route.schema.hide) return;
     const response = (route.schema.response ?? {}) as Record<string, unknown>;
-    route.schema.response = { ...response, '4xx': errorBody.describe('What went wrong') };
+    route.schema.response = {
+      ...response,
+      '4xx': errorBody.describe('Request rejected'),
+      '5xx': errorBody.describe('Service error'),
+    };
   });
   await app.register(swagger, {
     openapi: {
@@ -105,9 +109,44 @@ export async function createHttp(config: Config): Promise<App> {
           'Orders, payments, rider dispatch and live tracking. Amounts are in rupees with at most two decimals. ' +
           'Every error has the shape `{"error": {"code", "message", "details", "request_id"}}`.',
       },
-      components: { securitySchemes: { bearer: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } } },
+      components: {
+        securitySchemes: {
+          bearer: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' },
+          trackingTicket: {
+            type: 'apiKey',
+            in: 'query',
+            name: 'ticket',
+            description: 'One-minute ticket for a single order.',
+          },
+          trackingToken: {
+            type: 'apiKey',
+            in: 'query',
+            name: 'token',
+            description: 'Legacy token parameter. Prefer a short-lived tracking ticket.',
+          },
+        },
+      },
     },
     transform: jsonSchemaTransform,
+    transformObject(document) {
+      if (!('openapiObject' in document)) return document.swaggerObject;
+      // The stream hijacks the response. It has no JSON serializer to infer a success schema from.
+      const spec = document.openapiObject;
+      const track = spec.paths?.['/api/orders/{id}/track']?.get;
+      if (track?.responses) {
+        track.responses['200'] = {
+          description: 'Server-sent events through delivery or cancellation',
+          content: {
+            'text/event-stream': {
+              schema: { type: 'string' },
+              example:
+                'event: snapshot\ndata: {"type":"snapshot","status":"PLACED","eta_seconds":900,"rider_location":null}\n\n',
+            },
+          },
+        };
+      }
+      return spec;
+    },
   });
   await app.register(swaggerUi, {
     routePrefix: '/docs',

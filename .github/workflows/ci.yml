@@ -32,3 +32,19 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: docker build -t tomato .
+      - name: Migrate a fresh database and smoke test the production image
+        env:
+          DATABASE_URL: postgres://tomato:tomato@127.0.0.1:5432/tomato_smoke
+          REDIS_URL: redis://127.0.0.1:6379/10
+          EVAL_ENABLED: "true"
+          PAYMENT_WEBHOOK_SECRET: whsec_aiopen_r2_test
+        run: |
+          set -eu
+          docker exec ${{ job.services.postgres.id }} createdb -U tomato tomato_smoke
+          export JWT_SECRET="$(openssl rand -hex 32)"
+          opts=(--network host -e DATABASE_URL -e REDIS_URL -e JWT_SECRET -e EVAL_ENABLED -e PAYMENT_WEBHOOK_SECRET)
+          docker run --rm "${opts[@]}" tomato node scripts/migrate.ts
+          docker run -d --name tomato-smoke "${opts[@]}" tomato
+          trap 'docker stop tomato-smoke' EXIT
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/readyz
+          node scripts/smoke.ts http://127.0.0.1:3000

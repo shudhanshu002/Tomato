@@ -1,17 +1,16 @@
 # Tomato dispatch
 
-The backend for a food delivery service doing 50,000 orders a day in one city. When food is ready it offers the order
-to the nearest free rider within seconds, and the customer watches that rider arrive with a live ETA. No order ever goes
-to two riders, and no rider is ever given more than they can carry.
+Tomato dispatches food orders in one city. When food is ready, a background worker offers it to the nearest
+eligible rider with capacity. Customers can watch the trip and see their ETA change as the rider moves.
 
-**Live:** _add your URL here_ · **API docs:** `/docs` · **Control room:** `/`
+**Public deployment pending.** [Local API docs](http://localhost:3000/docs) · [OpenAPI JSON](http://localhost:3000/docs/json) · [Control room](http://localhost:3000/) · [Verification results](#submission-audit)
 
 ## Run it
 
 With Docker:
 
 ```
-docker compose up --build
+docker compose up --build --wait
 ```
 
 Then open http://localhost:3000/docs. The control room at http://localhost:3000 takes `ops@tomato.local` and
@@ -99,7 +98,8 @@ through any outstanding tracking ticket.
 
 Menu reads, login and non-admin registration are public. The evaluation hook exists only with
 `EVAL_ENABLED=true`. Payment webhooks require a provider signature even when an admin JWT is present.
-Set `METRICS_TOKEN` to protect `/metrics` with a separate bearer credential.
+Set `METRICS_TOKEN` to protect `/metrics` with a separate bearer credential. Production hides the endpoint
+when no token is configured.
 
 Run `npm test -- test/permissions.test.ts --reporter=verbose` with dedicated test stores.
 The test harness resets the PostgreSQL test schema and flushes the selected Redis database.
@@ -276,7 +276,19 @@ npm run verify -- https://your-app.example.com   # every area of the brief, real
 npm run pay -- ord_... 240                       # play the payment provider for one order, by hand
 ```
 
-`docker compose exec postgres createdb -U tomato tomato_test` creates the test database.
+By default only the application port is published. Set `TOMATO_PORT` if 3000 is busy.
+To run Node tests on the host against the local containers, enable the development ports and create the
+test database once. The optional override binds PostgreSQL and Redis to loopback.
+
+```sh
+docker compose -f compose.yaml -f compose.dev.yaml up --wait
+docker compose exec postgres createdb -U tomato tomato_test
+npm test
+```
+
+If 5432 or 6379 is busy, set `TOMATO_POSTGRES_PORT` or `TOMATO_REDIS_PORT` and update
+`TEST_DATABASE_URL` and `TEST_REDIS_URL` accordingly. Always use `tomato_test` and a separate Redis database
+such as `/9` for tests.
 
 ### Dispatch load test
 
@@ -329,9 +341,21 @@ unreleased slots. Without database access the simulator reports client observati
 
 ## Deploy
 
-`render.yaml` describes the whole setup for Render: New, Blueprint, choose the repository. Any host that runs a Docker
-image works too. Keep the app, PostgreSQL and Redis in one region, use plans that do not sleep, run
-`node scripts/migrate.ts` before each release, and `npm run smoke` after it.
+The [Render blueprint](render.yaml) provisions paid services in Singapore. It runs the API and worker
+together, applies migrations before deployment and restricts the data stores to private connections.
+Docker Compose is for local use. Its published ports bind to loopback and its credentials are public examples.
+
+1. Create a Blueprint from the repository. Supply a private admin email and password and set
+   `PAYMENT_WEBHOOK_SECRET=whsec_aiopen_r2_test` for judging. The blueprint generates JWT and metrics secrets.
+   Bootstrap creates a missing admin and leaves an existing admin password unchanged.
+2. Use `NODE_ENV=production`. The blueprint assumes one trusted proxy hop. For a directly exposed server,
+   keep the default `TRUST_PROXY_HOPS=0`. Set `CORS_ORIGINS` to a comma-separated list for cross-origin clients.
+3. Confirm `/healthz` responds, `/readyz` reports both stores ready, and `/docs` and `/docs/json` load over HTTPS.
+   Liveness stays up during dependency outages. Readiness checks the order and dispatch tables and Redis.
+4. Run `npm run smoke -- "$BASE_URL"` and `npm run verify -- "$BASE_URL"` on the judging environment.
+   These commands create accounts and orders. Verify SSE through the public proxy and publish the working URL.
+5. After judging, disable `EVAL_ENABLED` and replace the public webhook test secret in the same release.
+   Keep test accounts and data separate from real customers.
 
 ## Known limits
 
@@ -342,3 +366,30 @@ image works too. Keep the app, PostgreSQL and Redis in one region, use plans tha
 - One city. A second one would need its own dispatch zone.
 
 Design decisions, including how unclear points in the brief were read, are in [`docs/adr`](docs/adr).
+
+## Submission audit
+
+All 369 local tests passed across 18 files. The local production image passed 52 HTTP checks with the real 30-second offer and 60-second
+offline timers. Swagger Parser validated the OpenAPI 3.0.3 document for 21 operations on 18 paths.
+The Render blueprint passed [schema validation](https://render.com/schema/render.yaml.json).
+A hosted deployment, external SSE connectivity and grading credentials on that deployment remain unverified.
+
+In a local recovery drill a READY order survived an API container restart. Replaying the original creation
+request returned the same ID. Pausing Redis produced a 503 on location updates while the order could still
+be retrieved. Temporarily preventing PostgreSQL connections caused readiness to return 503.
+In both cases liveness stayed at 200. After recovery, the queued order received an offer and reached DELIVERED.
+
+| Requirement                  | Implementation                                                                          | Evidence                                                                           | Latest local result                                                                                                                              |
+| ---------------------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| M1 Roles and validation      | [Auth](src/platform/auth.ts)                                                            | [Permissions](test/permissions.test.ts), [OpenAPI](test/submission.test.ts)        | Passed                                                                                                                                           |
+| M2 Lifecycle and idempotency | [Orders](src/modules/orders/service.ts)                                                 | [Matrix](test/order-matrix.test.ts), [concurrency](test/order-concurrency.test.ts) | Passed all 144 transitions and concurrent retries                                                                                                |
+| M3 Locations                 | [Redis location store](src/modules/locations/service.ts)                                | [Locations](test/locations.test.ts)                                                | Passed, including offline detection                                                                                                              |
+| M4 Dispatch                  | [Worker](src/modules/dispatch/worker.ts), [assignment](src/modules/dispatch/service.ts) | [Races](test/race.test.ts), [locks](test/dispatch-locks.test.ts)                   | Integrity passed. [Saturation delays and delivery timeout](docs/dispatch-verification.md#full-workload-after-the-queue-change) remain documented |
+| M5 Live tracking             | [SSE](src/modules/tracking/service.ts), [ETA](src/modules/tracking/eta.ts)              | [Streams](test/live.test.ts), [ETA](test/eta.test.ts)                              | Passed locally                                                                                                                                   |
+| M6 Payments                  | [Webhook](src/modules/payments/routes.ts)                                               | [Payments](test/payments.test.ts)                                                  | Passed signature, replay and amount checks                                                                                                       |
+| M7 Grounded support          | [Support](src/modules/support/service.ts), [tools](src/modules/support/tools.ts)        | [Support](test/support.test.ts), [delay rules](test/delay.test.ts)                 | Passed with templates and a controlled provider. External model untested                                                                         |
+| G1 Dispatch races            | [Queue](src/modules/dispatch/queue.ts)                                                  | [Concurrent workers](test/dispatch-locks.test.ts)                                  | Passed, including worker termination                                                                                                             |
+| G2 Moving riders             | [Simulator](scripts/simulate.ts)                                                        | [Database audit](scripts/dispatch-audit.ts)                                        | 300 orders submitted locally. Latest default run timed out at 298 deliveries. Final two completed separately                                     |
+| Bonus batching               | [Candidate selection](src/modules/dispatch/service.ts)                                  | [Batching](test/dispatch.test.ts)                                                  | Passed both deliveries and slot release                                                                                                          |
+| Bonus surge                  | [Surge scheduling](src/modules/dispatch/service.ts)                                     | [Saturation](test/saturation.test.ts)                                              | Passed controlled slot reuse test                                                                                                                |
+| Bonus rate limits            | [Redis quotas](src/platform/rate-limit.ts)                                              | [Rate limits](test/rate-limit.test.ts)                                             | Passed across two API instances                                                                                                                  |

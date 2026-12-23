@@ -4,7 +4,7 @@ import { type Actor, NEAR, sleep, startApp, type TestApp } from './harness.ts';
 
 let t: TestApp;
 beforeAll(async () => {
-  t = await startApp();
+  t = await startApp({ TRUST_PROXY_HOPS: '1' });
 });
 afterAll(() => t.app.close());
 

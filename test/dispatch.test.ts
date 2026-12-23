@@ -11,7 +11,7 @@ let n = 0;
 
 // No background worker here: each test drives the steps itself, so nothing depends on timing.
 beforeAll(async () => {
-  t = await startApp({ OFFER_TTL_MS: '400', REOFFER_AFTER_MS: '200', DISPATCH_RETRY_MS: '10' });
+  t = await startApp({ REOFFER_AFTER_MS: '200', DISPATCH_RETRY_MS: '10' });
 });
 afterAll(() => t.app.close());
 
@@ -117,7 +117,13 @@ test('the nearest rider with room is asked; full, silent and distant riders are 
   for (const r of [silent, full, far, next]) expect(await offers(r!)).toEqual([]);
 });
 
-test('an unanswered offer goes to the next rider, then back to the first', async () => {
+test('an unanswered offer goes to the next rider, then back to the first', async ({ onTestFinished }) => {
+  // Only this test waits out the clock. Race tests need the normal acceptance window.
+  const ttl = t.config.OFFER_TTL_MS;
+  t.config.OFFER_TTL_MS = 400;
+  onTestFinished(() => {
+    t.config.OFFER_TTL_MS = ttl;
+  });
   const [a, b] = await riders(2);
   await ping(a!, 100);
   await ping(b!, 200);
@@ -177,6 +183,7 @@ test('accept and cancel at the same moment: exactly one story, and the slot is a
     const id = await readyOrder();
     await until(async () => (await t.dispatch.step()) === 'offered');
     const [mine] = await offers(a!);
+    expect(mine?.order_id).toBe(id);
     const [accepted, cancelled] = await Promise.all([accept(a!, mine!.offer_id), move(id, 'CANCELLED')]);
     expect(cancelled.status).toBe(200);
     expect([200, 409]).toContain(accepted.status);

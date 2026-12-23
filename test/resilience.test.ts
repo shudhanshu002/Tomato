@@ -8,7 +8,7 @@ let restaurant: Actor;
 let n = 0;
 
 beforeAll(async () => {
-  t = await startApp();
+  t = await startApp({ TRUST_PROXY_HOPS: '1' });
   const made = await t.actors();
   customer = made.customers[0]!;
   restaurant = made.restaurants[0]!;

@@ -9,6 +9,10 @@ services:
     healthCheckPath: /healthz
     preDeployCommand: node scripts/migrate.ts
     envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TRUST_PROXY_HOPS
+        value: "1"
       - key: DATABASE_URL
         fromDatabase:
           name: tomato-db
@@ -42,3 +46,4 @@ databases:
   - name: tomato-db
     region: singapore
     plan: 0.5c-1g
+    ipAllowList: []

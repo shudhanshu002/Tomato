@@ -1,0 +1,6 @@
+# Optional loopback ports for Node or Vitest running outside the Compose network.
+services:
+  postgres:
+    ports: ["127.0.0.1:${TOMATO_POSTGRES_PORT:-5432}:5432"]
+  redis:
+    ports: ["127.0.0.1:${TOMATO_REDIS_PORT:-6379}:6379"]

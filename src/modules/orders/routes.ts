@@ -123,7 +123,13 @@ export function orderRoutes(
     '/api/orders',
     {
       onRequest: guard('customer'),
-      preValidation: async (req) => acceptAliases(req.body),
+      preValidation: async (req) => {
+        const key = req.headers['idempotency-key']?.trim();
+        if (!key) throw new AppError(400, 'IDEMPOTENCY_KEY_REQUIRED', 'Send an Idempotency-Key header');
+        if (key.length > 200)
+          throw new AppError(400, 'IDEMPOTENCY_KEY_TOO_LONG', 'Use at most 200 characters');
+        acceptAliases(req.body);
+      },
       schema: {
         tags: ['orders'],
         summary: 'Place an order',
@@ -131,15 +137,13 @@ export function orderRoutes(
           'Needs an `Idempotency-Key` header. The same key and body always returns the same order, ' +
           'marked `Idempotent-Replayed: true`. The same key with another body is refused with 422.',
         security: bearer,
-        headers: z.object({ 'idempotency-key': z.string().optional() }),
+        headers: z.object({ 'idempotency-key': z.string().trim().min(1).max(200) }),
         body: newOrder,
         response: { 201: orderView },
       },
     },
     async (req, reply) => {
-      const key = req.headers['idempotency-key']?.trim();
-      if (!key) throw new AppError(400, 'IDEMPOTENCY_KEY_REQUIRED', 'Send an Idempotency-Key header');
-      if (key.length > 200) throw new AppError(400, 'IDEMPOTENCY_KEY_TOO_LONG', 'Use at most 200 characters');
+      const key = req.headers['idempotency-key'];
       const { order, replayed } = await orders.create(currentUser(req), key, req.body);
       if (replayed) reply.header('idempotent-replayed', 'true');
       return reply.code(201).send(toView(order));

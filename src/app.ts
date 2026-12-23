@@ -74,10 +74,18 @@ export async function createApp(config: Config) {
         () => true,
         () => false,
       );
-    const [postgres, redis] = await Promise.all([up(ctx.db.query('SELECT 1')), up(ctx.redis.ping())]);
+    const [postgres, redis] = await Promise.all([
+      up(
+        ctx.db.query(
+          'SELECT o.ready_at,j.run_at FROM orders o JOIN dispatch_jobs j ON o.id=j.order_id LIMIT 0',
+        ),
+      ),
+      up(ctx.redis.ping()),
+    ]);
     return reply.code(postgres && redis ? 200 : 503).send({ postgres, redis });
   });
   app.get('/metrics', { schema: { hide: true } }, async (req, reply) => {
+    if (config.NODE_ENV === 'production' && !config.METRICS_TOKEN) return reply.code(404).send();
     if (config.METRICS_TOKEN && req.headers.authorization !== `Bearer ${config.METRICS_TOKEN}`) {
       return reply.code(404).send();
     }

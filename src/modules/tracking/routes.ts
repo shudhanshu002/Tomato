@@ -21,7 +21,7 @@ export function trackingRoutes(app: App, tracking: Tracking, orders: Orders, tok
           'Sign in with a bearer token. Browsers, which cannot send headers here, use `?ticket=` from `POST /api/orders/{id}/track-ticket`.',
           '`?token=` with a normal token also works, but a ticket is safer because URLs end up in logs.',
         ].join('\n\n'),
-        security: [{ bearer: [] }],
+        security: [{ bearer: [] }, { trackingTicket: [] }, { trackingToken: [] }],
         params,
         querystring: z.object({ ticket: z.string().optional(), token: z.string().optional() }),
       },
