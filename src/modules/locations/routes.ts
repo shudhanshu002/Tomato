@@ -57,7 +57,12 @@ export function locationRoutes(app: App, locations: Locations, guard: Guard) {
     },
     async (req) => {
       if (currentUser(req).id !== req.params.id) throw forbidden('You can only end your own shift');
-      await locations.leave(req.params.id);
+      try {
+        await locations.leave(req.params.id);
+      } catch (err) {
+        req.log.warn({ err }, 'could not end rider shift');
+        throw new AppError(503, 'LOCATION_STORE_DOWN', 'Could not end your shift. Please retry.');
+      }
       return { ok: true };
     },
   );
