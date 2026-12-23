@@ -20,6 +20,8 @@ services:
           property: connectionString
       - key: JWT_SECRET
         generateValue: true
+      - key: METRICS_TOKEN
+        generateValue: true
       - key: PAYMENT_WEBHOOK_SECRET
         sync: false # whsec_aiopen_r2_test while the graders are testing
       - key: ADMIN_EMAIL

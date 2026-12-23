@@ -134,7 +134,9 @@ ones you must provide: `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET` (32 characters 
 ```
 npm test              # needs PostgreSQL (database tomato_test) and Redis; both are wiped
 npm run simulate      # 200 orders, 100 riders. Add: -- --orders 300 --url https://...
-npm run smoke -- https://your-app.example.com
+npm run smoke -- https://your-app.example.com    # one order end to end, 3 seconds
+npm run verify -- https://your-app.example.com   # every area of the brief, real 30 s and 60 s waits, 2 minutes
+npm run pay -- ord_... 240                       # play the payment provider for one order, by hand
 ```
 
 `docker compose exec postgres createdb -U tomato tomato_test` creates the test database.
@@ -160,6 +162,11 @@ Database audit: 0 double assignments, fullest rider carried 2 (limit 2)
 PASS
 ```
 
+The same run also passes with one of two workers killed (`kill -9`) or Redis wiped half way. PostgreSQL is the only part
+whose loss stops orders, and the service recovers by itself when it returns. Without Redis, orders still work at full speed,
+and dispatch and moving dots resume when it is back. One process takes about 2,700 pings a second on the same machine;
+2,000 riders send 400.
+
 The long tail is real: 100 riders with 2 slots hold 200 orders, so the rest wait until someone delivers.
 
 ## Deploy
@@ -172,6 +179,7 @@ image works too. Keep the app, PostgreSQL and Redis in one region, use plans tha
 
 - The ETA uses straight-line distance and typical speeds, not a street map or live traffic.
 - Refunds are marked (`REFUND_DUE`) but not sent to a provider.
+- If a rider goes silent after pickup, `riders_silent_with_food` rises so a person can call them. Nothing is reassigned.
 - Street tiles come from OpenFreeMap. If they cannot load, the map falls back to a plain 1 km grid.
 - One city. A second one would need its own dispatch zone.
 
