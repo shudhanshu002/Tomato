@@ -214,7 +214,8 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
     const orderId = await tx(db, async (c) => {
       const order = await offerOf(c, riderId, offerId);
       const done = await c.query(
-        `UPDATE offers SET status = 'DECLINED' WHERE id = $1 AND status = 'PENDING'`,
+        `UPDATE offers SET status = 'DECLINED' WHERE id = $1 AND status = 'PENDING'
+         AND expires_at > clock_timestamp()`,
         [offerId],
       );
       if (!done.rowCount) throw conflict('OFFER_EXPIRED', 'This offer is no longer open');

@@ -72,6 +72,33 @@ The database enforces it, so a bug in the code cannot break it:
 `test/race.test.ts` runs two copies of the service against each other with careless riders, duplicate accepts and
 attempted theft, and stops one copy half way. With the two capacity guards removed it fails, with one rider holding 13 orders.
 
+## API permissions
+
+| Action                                                  | Customer         | Restaurant        | Rider                    | Admin             |
+| ------------------------------------------------------- | ---------------- | ----------------- | ------------------------ | ----------------- |
+| Create an order                                         | Yes              | No                | No                       | No                |
+| List orders, open a stream or request a tracking ticket | Own              | Own restaurant    | Assigned                 | All               |
+| Read one order                                          | Own              | Own restaurant    | Assigned or active offer | All               |
+| Accept paid orders and mark them ready                  | No               | Own restaurant    | No                       | All               |
+| Cancel                                                  | Own before READY | Own through READY | No                       | All through READY |
+| Pick up and deliver                                     | No               | No                | Assigned                 | No                |
+| Send location, end shift, list or answer offers         | No               | No                | Self                     | No                |
+| Edit menus                                              | No               | Own restaurant    | No                       | All               |
+| Ask support                                             | Own              | No                | No                       | All               |
+| View operations board, dispatch or delays               | No               | No                | No                       | Yes               |
+
+Missing or invalid credentials return `401`. A disallowed action returns `403`.
+Order reads, tracking and status requests outside the caller's scope return `404` to keep order IDs private.
+An offer preview ends on decline, withdrawal or expiry. Releasing a rider closes their stream and revokes access
+through any outstanding tracking ticket.
+
+Menu reads, login and non-admin registration are public. The evaluation hook exists only with
+`EVAL_ENABLED=true`. Payment webhooks require a provider signature even when an admin JWT is present.
+Set `METRICS_TOKEN` to protect `/metrics` with a separate bearer credential.
+
+Run `npm test -- test/permissions.test.ts --reporter=verbose` with dedicated test stores.
+The test harness resets the PostgreSQL test schema and flushes the selected Redis database.
+
 ## Live tracking
 
 `GET /api/orders/:id/track` is a stream of server-sent events. Send a bearer token, or from a browser get a one-minute

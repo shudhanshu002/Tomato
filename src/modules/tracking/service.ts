@@ -48,7 +48,7 @@ export function createTracking({ db, log }: Ctx, orders: Orders, locations: Loca
   }
 
   /** Streams one order until it is finished or the customer leaves. The response is already ours to write to. */
-  async function stream(orderId: string, res: ServerResponse): Promise<void> {
+  async function stream(orderId: string, res: ServerResponse, viewerRiderId: string | null): Promise<void> {
     let order: Order;
     let drops: Point[] = [];
     let rider: RiderPosition | null = null;
@@ -124,6 +124,8 @@ export function createTracking({ db, log }: Ctx, orders: Orders, locations: Loca
 
     const load = async () => {
       const next = await orders.get(orderId);
+      // A released rider must never follow the replacement rider's location.
+      if (viewerRiderId && next.rider_id !== viewerRiderId) return close();
       const wanted = riderVisible(next) ? next.rider_id : null;
       if (wanted !== watchedRider) {
         leaveRider();
@@ -155,6 +157,7 @@ export function createTracking({ db, log }: Ctx, orders: Orders, locations: Loca
         do {
           again = false;
           await load();
+          if (closed) return;
           const news = await orders.timeline(orderId, lastEvent);
           if (closed) return;
           // One message per change, even when two came so close together that we only looked once.
@@ -200,6 +203,7 @@ export function createTracking({ db, log }: Ctx, orders: Orders, locations: Loca
       const timeline = await orders.timeline(orderId);
       lastEvent = timeline.at(-1)?.id ?? 0;
       await load();
+      if (closed) return;
       shown = order!.status;
       send('snapshot', { order: toView(order!), timeline: timeline.map(({ event, at }) => ({ event, at })) });
       if (isFinal(order!.status)) {

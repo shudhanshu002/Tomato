@@ -46,7 +46,7 @@ export function trackingRoutes(app: App, tracking: Tracking, orders: Orders, tok
         connection: 'keep-alive',
       });
       reply.raw.write('retry: 2000\n\n');
-      await tracking.stream(order.id, reply.raw);
+      await tracking.stream(order.id, reply.raw, req.user.role === 'rider' ? req.user.id : null);
     },
   );
 

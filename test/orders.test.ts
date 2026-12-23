@@ -114,7 +114,7 @@ test('who may see and touch an order', async () => {
   expect((await t.call('GET', `/api/orders/${id}`, rider.token)).status).toBe(404);
   expect((await t.call('GET', `/api/orders/${id}`, restaurant.token)).status).toBe(200);
   expect((await move(id, 'ACCEPTED', customer)).status).toBe(403);
-  expect((await move(id, 'PICKED_UP', rider)).status).toBe(403);
+  expect((await move(id, 'PICKED_UP', rider)).status).toBe(404);
   expect((await move(id, 'CANCELLED', other)).status).toBe(404);
   expect(
     (await t.call('POST', '/api/orders', restaurant.token, body(), { 'idempotency-key': 'x' })).status,

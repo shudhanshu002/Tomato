@@ -22,8 +22,12 @@ export function createTokens(config: Config) {
       .setExpirationTime(ttl)
       .sign(key);
   const verify = (token: string, audience: string) =>
-    jwtVerify(token, key, { algorithms: ['HS256'], issuer: ISSUER, audience }).then(
-      (r) => r.payload,
+    jwtVerify(token, key, { algorithms: ['HS256'], issuer: ISSUER, audience, requiredClaims: ['exp'] }).then(
+      ({ payload }) => {
+        const role = ROLES.find((value) => value === payload.role);
+        if (!role || typeof payload.sub !== 'string' || !payload.sub.trim()) return null;
+        return { user: { id: payload.sub, role }, order: payload.order };
+      },
       () => null,
     );
 
@@ -31,14 +35,14 @@ export function createTokens(config: Config) {
     signUser: (user: User, ttl = '12h') => sign(user.id, 'api', { role: user.role }, ttl),
     async verifyUser(token: string): Promise<User | null> {
       const claims = await verify(token, 'api');
-      return claims?.sub ? { id: claims.sub, role: claims.role as Role } : null;
+      return claims?.user ?? null;
     },
     // A browser EventSource cannot send headers. This opens one order's stream for one minute and nothing else.
     signTrackTicket: (user: User, orderId: string) =>
       sign(user.id, 'track', { role: user.role, order: orderId }, '60s'),
     async verifyTrackTicket(ticket: string, orderId: string): Promise<User | null> {
       const claims = await verify(ticket, 'track');
-      return claims?.sub && claims.order === orderId ? { id: claims.sub, role: claims.role as Role } : null;
+      return claims?.order === orderId ? claims.user : null;
     },
   };
 }

@@ -183,7 +183,7 @@ export function orderRoutes(
       },
     },
     async (req) => {
-      const order = await orders.getFor(currentUser(req), req.params.id);
+      const order = await orders.getFor(currentUser(req), req.params.id, true);
       const [more, items, timeline] = await Promise.all([
         extras(order),
         orders.items(order.id),

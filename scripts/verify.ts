@@ -214,7 +214,7 @@ check(
 check(
   'a customer cannot accept, a rider cannot deliver',
   (await move(first.id, 'ACCEPTED', alice)).status === 403 &&
-    (await move(first.id, 'DELIVERED', main.riders[0]!)).status === 403,
+    (await move(first.id, 'DELIVERED', main.riders[0]!)).status === 404,
 );
 check(
   'cancelled is final',

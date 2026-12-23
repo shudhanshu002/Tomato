@@ -166,13 +166,22 @@ export function createOrders({ db }: Ctx, events: Events) {
   }
 
   /** Someone else's order answers exactly like one that does not exist, so ids cannot be probed. */
-  async function getFor(user: User, id: string): Promise<Order> {
+  function isParty(user: User, order: Order) {
+    return (
+      user.role === 'admin' ||
+      (user.role === 'customer' && user.id === order.customer_id) ||
+      (user.role === 'restaurant' && user.id === order.restaurant_id) ||
+      (user.role === 'rider' && user.id === order.rider_id)
+    );
+  }
+
+  async function getFor(user: User, id: string, allowOfferPreview = false): Promise<Order> {
     const order = await get(id);
-    if (user.role === 'admin') return order;
-    if ([order.customer_id, order.restaurant_id, order.rider_id].includes(user.id)) return order;
-    if (user.role === 'rider') {
+    if (isParty(user, order)) return order;
+    if (allowOfferPreview && user.role === 'rider') {
       const { rowCount } = await db.query(
-        `SELECT 1 FROM offers WHERE order_id = $1 AND rider_id = $2 AND status = 'PENDING'`,
+        `SELECT 1 FROM offers WHERE order_id = $1 AND rider_id = $2 AND status = 'PENDING'
+         AND expires_at > clock_timestamp()`,
         [id, user.id],
       );
       if (rowCount) return order;
@@ -195,17 +204,9 @@ export function createOrders({ db }: Ctx, events: Events) {
   }
 
   function assertParty(user: User, order: Order, to: Status) {
-    if (user.role === 'admin') return;
-    if (user.role === 'customer') {
-      if (order.customer_id !== user.id) throw notFound('Order');
-      if (to !== 'CANCELLED') throw forbidden('A customer can only cancel an order');
-    }
-    if (user.role === 'restaurant' && order.restaurant_id !== user.id) {
-      throw forbidden('This order belongs to another restaurant');
-    }
-    if (user.role === 'rider' && order.rider_id !== user.id) {
-      throw forbidden('This order is not assigned to you');
-    }
+    if (!isParty(user, order)) throw notFound('Order');
+    if (user.role === 'customer' && to !== 'CANCELLED')
+      throw forbidden('A customer can only cancel an order');
   }
 
   async function changeStatus(user: User, id: string, to: Status): Promise<Order> {
