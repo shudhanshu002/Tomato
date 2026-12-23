@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test } from 'vitest';
 import { createApp } from '../src/app.ts';
+import { tx } from '../src/platform/db.ts';
 import { type Actor, startApp, type TestApp, until } from './harness.ts';
 
 let t: TestApp;
@@ -14,6 +15,17 @@ beforeAll(async () => {
   restaurant = made.restaurants[0]!;
 });
 afterAll(() => t.app.close());
+
+test('losing a connection between statements aborts only that transaction', async () => {
+  const db = t.ctx.db;
+  await expect(
+    tx(db, async (c) => {
+      await c.query("SET LOCAL idle_in_transaction_session_timeout = '100ms'");
+      await new Promise<void>((resolve) => c.once('end', resolve));
+    }),
+  ).rejects.toMatchObject({ code: '25P03' });
+  expect((await db.query('SELECT 1 AS ok')).rows).toEqual([{ ok: 1 }]);
+});
 
 const body = () => ({ restaurant_id: restaurant.id, items: [{ name: 'Poha', quantity: 1, price: 40 }] });
 const place = async () =>

@@ -24,18 +24,26 @@ export async function tx<T>(db: Db, work: (c: Tx) => Promise<T>, attempts = 3): 
   for (let attempt = 1; ; attempt++) {
     const c = await db.connect();
     let broken: Error | undefined;
+    // While checked out, the pool no longer handles errors on this client.
+    // PostgreSQL can disconnect between statements, e.g. during an idle timeout.
+    const disconnected = (err: Error) => {
+      broken = err;
+    };
+    c.on('error', disconnected);
     try {
       await c.query('BEGIN');
       const result = await work(c);
+      if (broken) throw broken;
       await c.query('COMMIT');
       return result;
     } catch (err) {
-      await c.query('ROLLBACK').catch((e: Error) => {
-        broken = e;
-      });
+      if (!broken) {
+        await c.query('ROLLBACK').catch(disconnected);
+      }
       const code = (err as { code?: string }).code ?? '';
       if (attempt >= attempts || !RETRYABLE.has(code)) throw err;
     } finally {
+      c.off('error', disconnected);
       c.release(broken);
     }
   }
