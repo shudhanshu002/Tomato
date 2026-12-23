@@ -34,7 +34,7 @@ const schema = z.object({
 
   OFFLINE_AFTER_MS: z.coerce.number().int().default(60_000),
   OFFER_TTL_MS: z.coerce.number().int().default(30_000),
-  DISPATCH_RADIUS_M: z.coerce.number().int().default(5_000),
+  DISPATCH_RADIUS_M: z.coerce.number().int().positive().default(10_000),
   DISPATCH_RETRY_MS: z.coerce.number().int().default(1_000),
   DISPATCH_CONCURRENCY: z.coerce.number().int().positive().default(4),
   // How long to wait before offering an order again to a rider who ignored it.

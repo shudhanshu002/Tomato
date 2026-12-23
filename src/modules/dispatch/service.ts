@@ -30,10 +30,9 @@ interface Candidate {
   batched: boolean;
 }
 
-/** How far out of the way a second drop may be, and how much further away a rider already waiting there may be. */
+/** A compatible second drop breaks a distance tie at pickup. */
 const BATCH_DETOUR_M = 1500;
-const BATCH_HEAD_START_M = 500;
-const SURGE_RADIUS = 1.6;
+const SEARCH_STEPS_M = [3000, 6000];
 
 export function createDispatch({ db, config, log }: Ctx, locations: Locations, events: Events) {
   let surge = false;
@@ -58,9 +57,8 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
   }
 
   /** Nearest rider with room. Riders not asked yet come before riders who let this order go by. */
-  async function pick(c: Tx, order: Order): Promise<Candidate | undefined> {
-    const radius = config.DISPATCH_RADIUS_M * (surge ? SURGE_RADIUS : 1);
-    const near = await locations.nearest(pickup(order), radius);
+  async function pick(c: Tx, order: Order, radius: number, limit = 200): Promise<Candidate | undefined> {
+    const near = await locations.nearest(pickup(order), radius, limit);
     if (!near.length) return undefined;
     const to = dropoff(order);
     const { rows } = await c.query<Candidate>(
@@ -79,7 +77,7 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
        WHERE r.active + r.reserved < r.capacity
          AND (past.last IS NULL OR past.last < clock_timestamp()
               - CASE WHEN past.declined THEN interval '5 minutes' ELSE $9 * interval '1 ms' END)
-       ORDER BY past.tries, n.distance - CASE WHEN same.run THEN $10 ELSE 0 END
+       ORDER BY past.tries, n.distance, batched DESC, r.id
        LIMIT 1`,
       [
         near.map((n) => n.id),
@@ -91,9 +89,12 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
         to.lng,
         BATCH_DETOUR_M,
         config.OFFER_TTL_MS + config.REOFFER_AFTER_MS,
-        BATCH_HEAD_START_M,
       ],
     );
+    // Redis knows proximity, but only Postgres knows which riders still have space.
+    if (near.length === limit && (!rows[0] || rows[0].tries > 0)) {
+      return pick(c, order, radius, limit * 2);
+    }
     return rows[0];
   }
 
@@ -132,10 +133,14 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
           return 'expired';
         }
 
-        const rider = await pick(c, order);
+        const maxRadius = config.DISPATCH_RADIUS_M;
+        const radius = surge ? maxRadius : Math.min(SEARCH_STEPS_M[job.attempts] ?? maxRadius, maxRadius);
+        const rider = await pick(c, order, radius);
         if (!rider) {
           // A freed slot wakes waiting orders anyway. This is for riders who come online or ride into range.
-          await runAgain(c, order.id, Math.min(config.DISPATCH_RETRY_MS * (1 + job.attempts / 10), 3_000));
+          const delay =
+            radius < maxRadius ? 250 : Math.min(config.DISPATCH_RETRY_MS * (1 + job.attempts / 10), 3_000);
+          await runAgain(c, order.id, delay);
           return 'no_rider';
         }
         const reserved = await c.query(
@@ -144,12 +149,16 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
         );
         if (!reserved.rowCount) throw new LostRace();
         const made = await c.query<{ first: boolean }>(
-          `INSERT INTO offers(id, order_id, rider_id, distance_m, batched, expires_at)
-           VALUES ($1,$2,$3,$4,$5, clock_timestamp() + $6 * interval '1 ms')
+          `WITH made AS (
+             INSERT INTO offers(id, order_id, rider_id, distance_m, batched, expires_at)
+             VALUES ($1,$2,$3,$4,$5, clock_timestamp() + $6 * interval '1 ms')
+             RETURNING expires_at
+           )
+           UPDATE dispatch_jobs SET run_at = made.expires_at, attempts = attempts + 1
+           FROM made WHERE order_id = $2
            RETURNING NOT EXISTS (SELECT 1 FROM offers WHERE order_id = $2) AS first`,
           [newId('off'), order.id, rider.id, Math.round(rider.distance), rider.batched, config.OFFER_TTL_MS],
         );
-        await runAgain(c, order.id, config.OFFER_TTL_MS);
         if (made.rows[0]?.first && order.ready_at)
           firstOfferAfterS = (Date.now() - order.ready_at.getTime()) / 1000;
         return 'offered';
@@ -193,15 +202,15 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
         if (rows[0]?.status === 'WITHDRAWN') throw conflict('OFFER_WITHDRAWN', 'The order was cancelled');
         throw conflict('OFFER_EXPIRED', 'This offer is no longer open');
       }
-      await c.query('UPDATE orders SET rider_id = $2, assigned_at = clock_timestamp() WHERE id = $1', [
-        order.id,
-        riderId,
-      ]);
+      const assigned = await c.query<Order>(
+        'UPDATE orders SET rider_id = $2, assigned_at = clock_timestamp() WHERE id = $1 RETURNING *',
+        [order.id, riderId],
+      );
       await c.query('UPDATE riders SET reserved = reserved - 1, active = active + 1 WHERE id = $1', [
         riderId,
       ]);
       await record(c, order.id, 'ASSIGNED', riderId);
-      return { order, first: true };
+      return { order: assigned.rows[0]!, first: true };
     });
     if (result.first) {
       metrics.offers.inc({ outcome: 'accepted' });

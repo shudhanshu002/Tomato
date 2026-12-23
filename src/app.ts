@@ -88,7 +88,7 @@ export async function createApp(config: Config) {
   orderRoutes(app, orders, guard, tracking.describe);
   paymentRoutes(app, payments, config);
   locationRoutes(app, locations, guard);
-  dispatchRoutes(app, dispatch, orders, guard);
+  dispatchRoutes(app, dispatch, guard);
   trackingRoutes(app, tracking, orders, tokens, guard);
   supportRoutes(app, support, guard, limiter);
   opsRoutes(app, ctx, dispatch, locations, guard);

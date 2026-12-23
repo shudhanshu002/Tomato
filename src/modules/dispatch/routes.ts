@@ -5,7 +5,6 @@ import { forbidden } from '../../platform/errors.ts';
 import type { App } from '../../platform/http.ts';
 import { point } from '../../platform/schemas.ts';
 import { orderView, toView } from '../orders/routes.ts';
-import type { Orders } from '../orders/service.ts';
 import type { Dispatch } from './service.ts';
 
 const offer = z.object({
@@ -21,7 +20,7 @@ const offer = z.object({
 const params = z.object({ id: z.string() });
 const offerParams = z.object({ id: z.string(), offerId: z.string() });
 
-export function dispatchRoutes(app: App, dispatch: Dispatch, orders: Orders, guard: Guard) {
+export function dispatchRoutes(app: App, dispatch: Dispatch, guard: Guard) {
   const security = [{ bearer: [] }];
   const onRequest = [
     guard('rider'),
@@ -82,7 +81,7 @@ export function dispatchRoutes(app: App, dispatch: Dispatch, orders: Orders, gua
         accepted: true,
         offer_id: req.params.offerId,
         order_id: order.id,
-        order: toView(await orders.get(order.id)),
+        order: toView(order),
       };
     },
   );

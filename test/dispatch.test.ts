@@ -204,13 +204,13 @@ test('a rider is never offered more than they can carry, and delivery frees the 
   expect((await offers(a!))[0]!.order_id).toBe(waiting);
 });
 
-test('a second order from the same restaurant prefers the rider already going there', async () => {
+test('equally near riders favour the one already collecting a compatible order', async () => {
   const [a, b] = await riders(2);
   await ping(a!, 300);
   await readyOrder();
   await t.dispatch.step();
   await accept(a!, (await offers(a!))[0]!.offer_id);
-  await ping(b!, 100);
+  await ping(b!, 300);
   await readyOrder();
   await until(async () => (await t.dispatch.step()) === 'offered');
   const [second] = (await offers(a!)) as unknown as { batched: boolean }[];
@@ -245,7 +245,7 @@ test('a rider who vanishes before pickup loses the order to the next one', async
 
 test('surge turns on when orders outnumber free riders, and widens the search', async () => {
   const [a] = await riders(1, 5);
-  await ping(a!, 6500); // outside the normal 5 km
+  await ping(a!, 6500); // outside both early search radii
   for (let i = 0; i < 6; i++) await readyOrder();
   expect(await t.dispatch.step()).toBe('no_rider');
   expect((await t.dispatch.load()).surge).toBe(true);
@@ -254,4 +254,81 @@ test('surge turns on when orders outnumber free riders, and widens the search', 
   await t.ctx.db.query("TRUNCATE dispatch_jobs; DELETE FROM offers; UPDATE orders SET status = 'CANCELLED'");
   await t.dispatch.updateSurge();
   expect((await t.dispatch.load()).surge).toBe(false);
+});
+
+test('a free rider behind 200 full riders still receives the order', async () => {
+  const group = await riders(201, 1);
+  const free = group.at(-1)!;
+  await t.ctx.db.query('UPDATE riders SET active=capacity WHERE id=ANY($1)', [
+    group.slice(0, 200).map((r) => r.id),
+  ]);
+  await Promise.all(group.map((r, i) => t.locations.ping(r.id, offset(NEAR, 0, 100 + i))));
+  const id = await readyOrder();
+  expect(await t.dispatch.step()).toBe('offered');
+  expect((await offers(free)).map((o) => o.order_id)).toEqual([id]);
+});
+
+test('batching cannot skip a closer available rider', async () => {
+  const [a, b] = (await riders(2)) as [Actor, Actor];
+  await ping(a, 300);
+  await readyOrder();
+  await t.dispatch.step();
+  expect((await accept(a, (await offers(a))[0]!.offer_id)).status).toBe(200);
+  await ping(b, 100);
+  const id = await readyOrder();
+  await until(async () => (await t.dispatch.step()) === 'offered');
+  expect((await offers(b)).map((o) => o.order_id)).toEqual([id]);
+});
+
+test('a rider who disappears after pickup keeps the order and slot', async () => {
+  const [a, b] = (await riders(2)) as [Actor, Actor];
+  await ping(a, 100);
+  const id = await readyOrder();
+  await t.dispatch.step();
+  await accept(a, (await offers(a))[0]!.offer_id);
+  expect((await move(id, 'PICKED_UP', a)).status).toBe(200);
+  await t.locations.leave(a.id);
+  await ping(b, 50);
+  await t.dispatch.releaseSilentRiders();
+  const realNow = Date.now;
+  Date.now = () => realNow() + 181000;
+  try {
+    await ping(b, 50);
+    await t.dispatch.releaseSilentRiders();
+    await t.dispatch.step();
+    expect(await offers(b)).toEqual([]);
+    expect(await t.orders.get(id)).toMatchObject({ status: 'PICKED_UP', rider_id: a.id });
+    expect((await t.ctx.db.query('SELECT active,reserved FROM riders WHERE id=$1', [a.id])).rows[0]).toEqual({
+      active: 1,
+      reserved: 0,
+    });
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('search expands to 6 km then 10 km and stops at the configured boundary', async () => {
+  const [a, b, c] = (await riders(3)) as [Actor, Actor, Actor];
+  await ping(a, 5500);
+  await ping(b, 9000);
+  await ping(c, 11000);
+  const id = await readyOrder();
+  const step = async () => {
+    await t.ctx.db.query('UPDATE dispatch_jobs SET run_at=clock_timestamp() WHERE order_id=$1', [id]);
+    return t.dispatch.step();
+  };
+  expect(await step()).toBe('no_rider');
+  expect(await step()).toBe('offered');
+  const decline = async (r: Actor) => {
+    const [o] = await offers(r);
+    expect(o?.order_id).toBe(id);
+    expect((await t.call('POST', `/api/riders/${r.id}/offers/${o!.offer_id}/decline`, r.token)).status).toBe(
+      200,
+    );
+  };
+  await decline(a);
+  expect(await step()).toBe('offered');
+  await decline(b);
+  expect(await step()).toBe('no_rider');
+  expect(await offers(c)).toEqual([]);
 });

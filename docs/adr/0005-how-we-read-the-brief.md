@@ -8,7 +8,7 @@
 | A webhook signed more than 5 minutes ago          | Refused with 401                                                                                                  | `payments/signature.ts`                        |
 | Repeating the current status                      | 409, like any other illegal move                                                                                  | `orders/transitions.ts`                        |
 | Are test riders online when created?              | Not until their first ping                                                                                        | `EVAL_RIDERS_START_ONLINE`                     |
-| Search radius                                     | 5 km                                                                                                              | `DISPATCH_RADIUS_M`                            |
+| Search radius                                     | 3 km, then 6 km, then 10 km. Surge starts at the configured maximum.                                              | `DISPATCH_RADIUS_M`                            |
 | Can a customer cancel?                            | Until the food is READY                                                                                           | `orders/transitions.ts`                        |
 | Someone else's order                              | 404 rather than 403, so ids cannot be probed                                                                      | `getFor` in `orders/service.ts`                |
 | Orders nobody pays for                            | Cancelled after 30 minutes                                                                                        | `UNPAID_EXPIRES_MINUTES`                       |

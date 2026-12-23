@@ -74,9 +74,18 @@ test(`${ORDERS} orders, ${RIDERS} riders, two servers, one of them stopped mid-r
     (async () => {
       while (!done) {
         const { rows } = await db.query(
-          `SELECT coalesce(max(n), 0) AS n FROM (SELECT count(*) AS n FROM orders
-           WHERE status IN ('READY', 'PICKED_UP') AND rider_id IS NOT NULL GROUP BY rider_id) x`,
+          `WITH carrying AS (
+             SELECT rider_id, count(*) n FROM orders
+             WHERE status IN ('READY','PICKED_UP') AND rider_id IS NOT NULL GROUP BY rider_id
+           ), pending AS (
+             SELECT rider_id, count(*) n FROM offers WHERE status='PENDING' GROUP BY rider_id
+           )
+           SELECT max(coalesce(c.n,0) + coalesce(p.n,0)) n,
+             count(*) FILTER (WHERE r.active <> coalesce(c.n,0) OR r.reserved <> coalesce(p.n,0)
+               OR coalesce(c.n,0) + coalesce(p.n,0) > r.capacity) violations
+           FROM riders r LEFT JOIN carrying c ON c.rider_id=r.id LEFT JOIN pending p ON p.rider_id=r.id`,
         );
+        expect(rows[0].violations).toBe(0);
         highestLoad = Math.max(highestLoad, rows[0].n);
         audits++;
         await sleep(25);
@@ -107,7 +116,16 @@ test(`${ORDERS} orders, ${RIDERS} riders, two servers, one of them stopped mid-r
               ]);
               if (c.status !== 404) throw new Error(`a stolen offer returned ${c.status}`);
               if (a.status !== b.status) throw new Error(`the same accept got ${a.status} and ${b.status}`);
-              if (a.status !== 200) return;
+              if (a.status !== 200) {
+                expect([a.status, a.body.error?.code, b.body.error?.code]).toEqual([
+                  409,
+                  'OFFER_EXPIRED',
+                  'OFFER_EXPIRED',
+                ]);
+                return;
+              }
+              for (const reply of [a, b])
+                expect(reply.body.order).toMatchObject({ id: order, rider_id: r.id });
               await sleep(200 + Math.random() * 400);
               await ok(api('POST', `/api/orders/${order}/status`, r.token, { status: 'PICKED_UP' }));
               await sleep(200 + Math.random() * 400);
@@ -164,6 +182,8 @@ test(`${ORDERS} orders, ${RIDERS} riders, two servers, one of them stopped mid-r
   if (firstFailure) throw firstFailure;
 
   expect(left).toBe(0);
+  expect((await db.query("SELECT 1 FROM orders WHERE status='DELIVERED'")).rowCount).toBe(ORDERS);
+  expect((await db.query("SELECT 1 FROM order_events WHERE kind='ASSIGNED'")).rowCount).toBe(ORDERS);
   expect(audits).toBeGreaterThan(20);
   expect(highestLoad).toBeLessThanOrEqual(2);
   const twice = await db.query(

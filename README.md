@@ -60,17 +60,22 @@ copies of either as you like.
 
 ## Why an order cannot go to two riders
 
-The database enforces it, so a bug in the code cannot break it:
+PostgreSQL checks the worker's decisions before they commit.
 
 - `CHECK (active + reserved <= capacity)` on every rider. An open offer already holds its slot, so accepting never fails
   for lack of room.
 - Unique partial indexes allow one open and one accepted offer per order.
 - The job that looks for a rider is written in the same transaction that makes the order READY. It is a table row, so it
   survives a crash, and its `run_at` is also the 30 second offer timer.
-- Locks are always taken in the same order (job, order, offer, one rider), so workers cannot deadlock.
+- Workers lock the job, order, offer and one rider in sequence to avoid circular waits.
 
-`test/race.test.ts` runs two copies of the service against each other with careless riders, duplicate accepts and
-attempted theft, and stops one copy half way. With the two capacity guards removed it fails, with one rider holding 13 orders.
+Dispatch starts within 3 km, then searches 6 km and finally 10 km by default. The first two empty searches
+schedule a retry in 250 ms. `DISPATCH_RADIUS_M` caps the search. Within each search the worker prefers riders
+who have had fewer offers for the order, then ranks by distance. If the nearest 200 riders are full, it checks
+the next candidates too.
+
+[Dispatch verification](docs/dispatch-verification.md) covers duplicate accepts, the last free slot, abrupt
+worker termination and an acceptance blocked on a database lock until its deadline.
 
 ## API permissions
 
@@ -184,9 +189,10 @@ a model, or when it fails, simple rules pick the tool.
 
 ## Extras
 
-- **Batching.** A second order from the same restaurant prefers a rider who is already collecting there, if the two
-  drops are within 1.5 km. `BATCHING_ENABLED`
-- **Surge.** When orders outnumber free riders, the longest-waiting order goes first and the search widens from 5 to 8 km.
+- **Batching.** Among equally near riders, prefer one already collecting at the same restaurant when the two
+  drops are less than 1.5 km apart. `BATCHING_ENABLED`
+- **Surge.** When at least five orders are looking for a rider and demand exceeds free riders, serve the oldest
+  ready order first and search the full radius immediately.
   `SURGE_ENABLED`
 - **Rate limits.** Per user, not per IP, with `Retry-After`. `RATE_LIMIT_ENABLED`
 - **Control room.** Orders hang from a rail like dockets in a kitchen, and get longer while they wait.
