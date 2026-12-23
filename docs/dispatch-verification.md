@@ -153,3 +153,49 @@ orders per rider, zero capacity violations and zero slots left in use.
 For longer routes, the simulator accepts `--drain-seconds` to control the delivery timeout after
 the last READY response. The default remains 300 seconds. A separate 20-order run with 10 riders
 and a 90-second delivery window completed all deliveries and passed the audit.
+
+## Running with a CPU limit
+
+The [Compose overlay](../compose.constrained.yaml) runs the API and queue worker together with
+0.1 CPU and 512 MiB. A [local HAProxy gateway](../haproxy.cfg) has its own 0.1 CPU and 64 MiB.
+PostgreSQL, Redis and the test client run separately. This setup exercises connection reuse
+locally. It makes no assumptions about the public hosting provider's proxy.
+
+The gateway reuses up to 32 upstream API connections. SSE uses a separate backend so an open
+tracking stream never takes a polling slot. Only the gateway publishes a port. It overwrites
+X-Forwarded-For before the API trusts one proxy hop.
+
+In a POSIX shell with Docker Compose, use a fresh project and keep the same environment until teardown.
+The local evaluator creates accounts and sends mock payments. The cleanup command removes this
+benchmark project's database volume.
+
+```sh
+export JWT_SECRET="$(openssl rand -hex 32)"
+export ADMIN_PASSWORD="$(openssl rand -hex 24)"
+export TOMATO_PORT=28087
+bench() { docker compose -p tomato-cpu -f compose.yaml -f compose.constrained.yaml "$@"; }
+bench up --build -d --wait
+docker run --rm --network tomato-cpu_default tomato-cpu-app node scripts/verify.ts http://gateway:8080
+docker run --rm --network tomato-cpu_default \
+  -e DATABASE_URL=postgres://tomato:tomato@postgres:5432/tomato \
+  tomato-cpu-app node scripts/simulate.ts --url http://gateway:8080 \
+  --orders 300 --riders 100 --minutes 2 --drain-seconds 480
+bench down -v
+```
+
+Use `http://app:3000` from the test container to measure direct connections. Record the first
+verification after startup separately from a repeat on the same service. Run the simulator on a
+fresh stack for an independent load measurement. The 480 seconds allow trips to finish after
+the last READY. The two-minute results always use the database clock starting at the first order.
+
+### What changed
+
+- The API reuses its signing key and keeps at most 4,096 verified rider identities for up to
+  60 seconds or token expiry, whichever comes first. Each request still checks ownership and quota.
+- Concurrent offer polls share a database read. Responses are grouped by rider and discarded
+  immediately. Redis pipelines concurrent commands and the HTTP server builds its security policy once.
+- One worker polls frequently while idle. Each local notification wakes a single sleeper.
+  During a surge with no free riders, workers continue to expire offers and clean up jobs.
+  A released slot resumes matching immediately. Housekeeping also checks for newly online riders.
+- Acceptance transfers the reserved slot, records the assignment and updates the order in one
+  database statement inside the existing transaction. The order lock and expiry check still apply.

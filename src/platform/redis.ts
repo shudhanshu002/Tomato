@@ -4,7 +4,12 @@ export type { Redis };
 
 export function createRedis(url: string): Redis {
   // While Redis is away, fail at once instead of queueing. Orders do not need it, and must not wait for it.
-  return new Redis(url, { enableOfflineQueue: false, maxRetriesPerRequest: 0, commandTimeout: 1_000 });
+  return new Redis(url, {
+    enableOfflineQueue: false,
+    enableAutoPipelining: true,
+    maxRetriesPerRequest: 0,
+    commandTimeout: 1_000,
+  });
 }
 
 /** Gives Redis a moment to connect at boot. The service starts either way. */

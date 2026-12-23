@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 import { distanceM, offset } from '../src/platform/geo.ts';
 import { type Actor, NEAR, startApp, type TestApp } from './harness.ts';
@@ -174,7 +175,9 @@ test('100 moving riders keep separate positions over 1000 concurrent API pings',
 test('Redis outage returns a retryable response and the next ping restores location', async () => {
   const redis = t.ctx.redis;
   await ping(NEAR);
+  const closed = once(redis, 'end');
   redis.disconnect();
+  await closed;
   try {
     const res = await ping(NEAR);
     expect([res.status, res.body.error.code]).toEqual([503, 'LOCATION_STORE_DOWN']);

@@ -1,0 +1,45 @@
+# Local benchmark overlay. Only the gateway publishes a port.
+services:
+  app:
+    ports: !reset []
+    cpus: 0.1
+    mem_limit: 512m
+    environment:
+      NODE_ENV: production
+      TRUST_PROXY_HOPS: "1"
+      JWT_SECRET: ${JWT_SECRET:?Set a private JWT_SECRET}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set a private ADMIN_PASSWORD}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:3000/readyz"]
+      start_period: 120s
+      interval: 30s
+  gateway:
+    image: haproxy:3.0-alpine
+    ports: ["127.0.0.1:${TOMATO_PORT:-3000}:8080"]
+    cpus: 0.1
+    mem_limit: 64m
+    volumes: ["./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8080/readyz"]
+      start_period: 20s
+      start_interval: 1s
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      app: { condition: service_healthy }
+  redis:
+    command:
+      [
+        "redis-server",
+        "--save",
+        "",
+        "--appendonly",
+        "no",
+        "--maxmemory",
+        "25mb",
+        "--maxmemory-policy",
+        "noeviction",
+        "--maxclients",
+        "50",
+      ]

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from 'vitest';
+import { afterAll, beforeAll, expect, test, vi } from 'vitest';
 import { startApp, type TestApp } from './harness.ts';
 
 let t: TestApp;
@@ -73,4 +73,22 @@ test('login is limited per account', async () => {
   }
   expect(tries.at(-1)?.status).toBe(429);
   expect(Number(tries.at(-1)?.headers['retry-after'])).toBeGreaterThan(0);
+});
+
+test('repeated rider authentication respects expiry and separates tracking tickets', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    const user = { role: 'rider', id: 'rid_cached' } as const;
+    const token = await t.tokens.signUser(user, '5s');
+    const first = await t.tokens.verifyUser(token);
+    expect(first).toEqual(user);
+    first!.id = 'changed';
+    expect(await t.tokens.verifyUser(token)).toEqual(user);
+    expect(await t.tokens.verifyUser(await t.tokens.signTrackTicket(user, 'ord_1'))).toBeNull();
+    expect(await t.tokens.verifyUser(`${token}x`)).toBeNull();
+    vi.setSystemTime(Date.now() + 5000);
+    expect(await t.tokens.verifyUser(token)).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });

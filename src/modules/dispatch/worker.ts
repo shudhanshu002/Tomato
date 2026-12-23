@@ -14,26 +14,27 @@ export function createWorker(
   let running = false;
   let tasks: Promise<void>[] = [];
   const sleepers = new Set<() => void>();
+  const maintenance = new Set<() => void>();
 
   /** Sleeps, unless something in this process says there is work. */
-  const idle = (ms: number) =>
+  const idle = (ms: number, group = sleepers) =>
     new Promise<void>((resolve) => {
       const wake = () => {
         clearTimeout(timer);
-        sleepers.delete(wake);
+        group.delete(wake);
         resolve();
       };
       const timer = setTimeout(wake, ms);
-      sleepers.add(wake);
+      group.add(wake);
     });
-  const wakeAll = () => {
-    for (const wake of [...sleepers]) wake();
-  };
+  const wakeOne = () => sleepers.values().next().value?.();
 
-  async function dispatchLoop() {
+  // One poller is enough on an empty queue. A burst of READY notifications
+  // wakes one more worker per order, up to the configured concurrency.
+  async function dispatchLoop(index: number) {
     while (running) {
       try {
-        if ((await dispatch.step()) === 'idle') await idle(IDLE_MS);
+        if ((await dispatch.step()) === 'idle' && running) await idle(index === 0 ? IDLE_MS : 2000);
       } catch (err) {
         log.error({ err }, 'dispatch step failed');
         await idle(500);
@@ -52,21 +53,24 @@ export function createWorker(
         log.error({ err }, 'dispatch housekeeping failed');
       }
       const until = Date.now() + 1_000;
-      while (running && Date.now() < until) await idle(until - Date.now());
+      while (running && Date.now() < until) await idle(until - Date.now(), maintenance);
     }
   }
 
   return {
     start() {
       running = true;
-      events.local.on('dispatch', wakeAll);
-      tasks = [...Array.from({ length: config.DISPATCH_CONCURRENCY }, dispatchLoop), housekeeping()];
+      events.local.on('dispatch', wakeOne);
+      tasks = [
+        ...Array.from({ length: config.DISPATCH_CONCURRENCY }, (_, i) => dispatchLoop(i)),
+        housekeeping(),
+      ];
     },
     /** Finishes the step in hand, then stops. Unfinished orders stay in the table for the next process. */
     async stop() {
       running = false;
-      events.local.off('dispatch', wakeAll);
-      wakeAll();
+      events.local.off('dispatch', wakeOne);
+      for (const wake of [...sleepers, ...maintenance]) wake();
       await Promise.all(tasks);
     },
   };

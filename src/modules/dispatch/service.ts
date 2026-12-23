@@ -36,6 +36,7 @@ const SEARCH_STEPS_M = [3000, 6000];
 
 export function createDispatch({ db, config, log }: Ctx, locations: Locations, events: Events) {
   let surge = false;
+  let full = false;
 
   const runAgain = (c: Tx, orderId: string, ms: number) =>
     c.query(
@@ -49,9 +50,13 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
       surge
         ? // Not enough riders for everyone: whoever has waited longest goes first.
           `SELECT j.order_id, j.attempts FROM dispatch_jobs j JOIN orders o ON o.id = j.order_id
-           WHERE j.run_at <= clock_timestamp() ORDER BY o.ready_at LIMIT 1 FOR UPDATE OF j SKIP LOCKED`
+           WHERE j.run_at <= clock_timestamp()
+             AND (NOT $1 OR o.rider_id IS NOT NULL OR o.status <> 'READY'
+                  OR EXISTS (SELECT 1 FROM offers f WHERE f.order_id = j.order_id AND f.status = 'PENDING'))
+           ORDER BY o.ready_at LIMIT 1 FOR UPDATE OF j SKIP LOCKED`
         : `SELECT order_id, attempts FROM dispatch_jobs
            WHERE run_at <= clock_timestamp() ORDER BY run_at LIMIT 1 FOR UPDATE SKIP LOCKED`,
+      surge ? [full] : [],
     );
     return rows[0];
   }
@@ -204,14 +209,17 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
         if (rows[0]?.status === 'WITHDRAWN') throw conflict('OFFER_WITHDRAWN', 'The order was cancelled');
         throw conflict('OFFER_EXPIRED', 'This offer is no longer open');
       }
+      // The order and offer are already locked. Transfer the slot and write the
+      // assignment history in the same round trip, still inside the transaction.
       const assigned = await c.query<Order>(
-        'UPDATE orders SET rider_id = $2, assigned_at = clock_timestamp() WHERE id = $1 RETURNING *',
+        `WITH slot AS (
+           UPDATE riders SET reserved = reserved - 1, active = active + 1 WHERE id = $2
+         ), history AS (
+           INSERT INTO order_events(order_id, kind, actor_id) VALUES ($1, 'ASSIGNED', $2)
+         )
+         UPDATE orders SET rider_id = $2, assigned_at = clock_timestamp() WHERE id = $1 RETURNING *`,
         [order.id, riderId],
       );
-      await c.query('UPDATE riders SET reserved = reserved - 1, active = active + 1 WHERE id = $1', [
-        riderId,
-      ]);
-      await record(c, order.id, 'ASSIGNED', riderId);
       return { order: assigned.rows[0]!, first: true };
     });
     if (result.first) {
@@ -239,26 +247,48 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
     events.slotFreed();
   }
 
+  interface OpenOffer {
+    offer_id: string;
+    order_id: string;
+    distance_m: number;
+    batched: boolean;
+    expires_at: Date;
+    pickup_lat: number;
+    pickup_lng: number;
+    dropoff_lat: number;
+    dropoff_lng: number;
+  }
+
+  // Combine polls that arrive together. Drop the batch before querying so a later
+  // request can never reuse a snapshot from before an acceptance or cancellation.
+  let pending: { ids: Set<string>; result: Promise<Map<string, OpenOffer[]>> } | undefined;
   async function openOffers(riderId: string) {
-    const { rows } = await db.query<{
-      offer_id: string;
-      order_id: string;
-      distance_m: number;
-      batched: boolean;
-      expires_at: Date;
-      pickup_lat: number;
-      pickup_lng: number;
-      dropoff_lat: number;
-      dropoff_lng: number;
-    }>(
-      `SELECT f.id AS offer_id, f.order_id, f.distance_m, f.batched, f.expires_at,
+    if (!pending) {
+      const ids = new Set<string>();
+      pending = { ids, result: readOffers(ids) };
+    }
+    pending.ids.add(riderId);
+    return (await pending.result).get(riderId) ?? [];
+  }
+
+  async function readOffers(ids: Set<string>) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    pending = undefined;
+    const { rows } = await db.query<OpenOffer & { rider_id: string }>(
+      `SELECT f.rider_id, f.id AS offer_id, f.order_id, f.distance_m, f.batched, f.expires_at,
               o.pickup_lat, o.pickup_lng, o.dropoff_lat, o.dropoff_lng
        FROM offers f JOIN orders o ON o.id = f.order_id
-       WHERE f.rider_id = $1 AND f.status = 'PENDING' AND f.expires_at > clock_timestamp()
+       WHERE f.rider_id = ANY($1::text[]) AND f.status = 'PENDING' AND f.expires_at > clock_timestamp()
        ORDER BY f.created_at`,
-      [riderId],
+      [[...ids]],
     );
-    return rows;
+    const offers = new Map<string, OpenOffer[]>();
+    for (const { rider_id, ...offer } of rows) {
+      const list = offers.get(rider_id) ?? [];
+      list.push(offer);
+      offers.set(rider_id, list);
+    }
+    return offers;
   }
 
   /** Skip cleanup jobs and live offers so the oldest waiting meals get the freed slots. */
@@ -273,6 +303,7 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
     events.dispatchNeeded();
   }
   events.local.on('slot', () => {
+    full = false;
     wakeWaiting().catch((err) => log.warn({ err }, 'could not wake waiting orders'));
   });
 
@@ -355,9 +386,13 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
     const now = await load();
     if (now.surge !== surge)
       log.info({ surge: now.surge, waiting: now.waiting, free: now.free }, 'surge changed');
+    // While saturated only claim expirations and cleanup. A local release wakes
+    // the queue immediately. Housekeeping discovers new riders and remote releases.
+    const resume = full && now.free > 0;
+    full = now.surge && now.free === 0;
     const enteringSurge = now.surge && !surge;
     surge = now.surge;
-    if (enteringSurge) await wakeWaiting();
+    if (resume || enteringSurge) await wakeWaiting();
     metrics.waitingOrders.set(now.waiting);
     metrics.oldestWaitSeconds.set(Math.max(0, now.oldest_s));
     metrics.ridersOnline.set(now.online);

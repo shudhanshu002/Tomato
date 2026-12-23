@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
 import { auditDispatch, latencyStats } from '../scripts/dispatch-audit.ts';
 import { sign } from '../src/modules/payments/signature.ts';
 import { distanceM, offset } from '../src/platform/geo.ts';
-import { type Actor, NEAR, SECRET, sleep, startApp, type TestApp, until } from './harness.ts';
+import { type Actor, NEAR, SECRET, startApp, type TestApp, until } from './harness.ts';
 
 let t: TestApp;
 let customer: Actor;
@@ -129,15 +129,25 @@ test('an unanswered offer goes to the next rider, then back to the first', async
   await ping(b!, 200);
   await readyOrder();
   await t.dispatch.step();
+  // Use the same clock as the acceptance predicate, even when PostgreSQL runs in a VM.
+  const waitForDeadline = (id: string) =>
+    until(async () => {
+      const { rows } = await t.ctx.db.query(
+        'SELECT expires_at <= clock_timestamp() AS expired FROM offers WHERE id = $1',
+        [id],
+      );
+      return rows[0]?.expired;
+    });
   const [first] = await offers(a!);
-  await sleep(420);
+  await waitForDeadline(first!.offer_id);
   const late = await accept(a!, first!.offer_id);
   expect([late.status, late.body.error.code]).toEqual([409, 'OFFER_EXPIRED']);
   expect(await offers(a!)).toEqual([]);
   expect(await t.dispatch.step()).toBe('expired');
   expect(await t.dispatch.step()).toBe('offered');
-  expect(await offers(b!)).toHaveLength(1);
-  await sleep(420);
+  const next = await offers(b!);
+  expect(next).toHaveLength(1);
+  await waitForDeadline(next[0]!.offer_id);
   await t.dispatch.step();
   await until(async () => (await t.dispatch.step()) === 'offered');
   expect(await offers(a!)).toHaveLength(1);
@@ -473,4 +483,39 @@ test.each(['decline', 'expiry'])('a freed reservation after %s wakes another wai
       ).rows[0].due,
     600,
   );
+});
+
+test('simultaneous polls stay private and a later poll sees the acceptance', async () => {
+  const [a, b, c] = (await riders(3, 1)) as [Actor, Actor, Actor];
+  await Promise.all([ping(a, 30), ping(b, 60), ping(c, 90)]);
+  const first = await readyOrder();
+  const second = await readyOrder();
+  await t.dispatch.step();
+  await t.dispatch.step();
+  const poll = (r: Actor) => t.dispatch.openOffers(r.id);
+  const [left, right, empty, again] = await Promise.all([poll(a), poll(b), poll(c), poll(a)]);
+  expect(left.map((o) => o.order_id)).toEqual([first]);
+  expect(right.map((o) => o.order_id)).toEqual([second]);
+  expect(empty).toEqual([]);
+  expect(again).toEqual(left);
+  await t.dispatch.accept(a.id, left[0]!.offer_id);
+  expect(await poll(a)).toEqual([]);
+  expect(await poll(b)).toEqual(right);
+});
+
+test('a full fleet still expires reservations and resumes dispatch when a rider joins', async () => {
+  const [a, b] = (await riders(2, 1)) as [Actor, Actor];
+  await ping(a, 20);
+  const first = await readyOrder();
+  await t.dispatch.step();
+  for (let i = 0; i < 6; i++) await readyOrder();
+  await t.dispatch.updateSurge();
+  expect(await t.dispatch.step()).toBe('idle');
+  await t.ctx.db.query("UPDATE offers SET expires_at = clock_timestamp() - interval '1 ms'");
+  await t.ctx.db.query('UPDATE dispatch_jobs SET run_at = clock_timestamp() WHERE order_id = $1', [first]);
+  expect(await t.dispatch.step()).toBe('expired');
+  await ping(b, 10);
+  await t.dispatch.updateSurge();
+  expect(await t.dispatch.step()).toBe('offered');
+  expect((await offers(b))[0]?.order_id).toBe(first);
 });

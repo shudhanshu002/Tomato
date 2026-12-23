@@ -1,7 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import cors from '@fastify/cors';
-import helmet from '@fastify/helmet';
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
 import Fastify, {
@@ -16,6 +15,7 @@ import {
   validatorCompiler,
   type ZodTypeProvider,
 } from 'fastify-type-provider-zod';
+import helmet from 'helmet';
 import type { Config } from '../config.ts';
 import { AppError, errorBody, registerErrorHandling } from './errors.ts';
 import { newId } from './ids.ts';
@@ -60,6 +60,8 @@ export async function createHttp(config: Config): Promise<App> {
     reply.header('x-request-id', req.id);
   });
   app.addHook('onResponse', async (req, reply) => {
+    const routine = reply.statusCode < 400 && /\/(location|offers)$/.test(req.routeOptions.url ?? '');
+    if (routine && req.log.level !== 'debug' && req.log.level !== 'trace') return;
     const entry = {
       request_id: req.id,
       method: req.method,
@@ -68,12 +70,11 @@ export async function createHttp(config: Config): Promise<App> {
       ms: Math.round(reply.elapsedTime * 10) / 10,
       user: req.user?.id,
     };
-    // Pings and the offer list are polled by every rider. At normal log level they would drown the rest.
-    const routine = reply.statusCode < 400 && /\/(location|offers)$/.test(req.routeOptions.url ?? '');
     req.log[routine ? 'debug' : 'info'](entry, 'request');
   });
 
-  await app.register(helmet, {
+  // Build the static security policy once, including for high-frequency rider requests.
+  const headers = helmet({
     contentSecurityPolicy: {
       directives: {
         defaultSrc: ["'self'"],
@@ -84,6 +85,12 @@ export async function createHttp(config: Config): Promise<App> {
         upgradeInsecureRequests: null,
       },
     },
+  });
+  app.addHook('onRequest', (req, reply, done) => {
+    headers(req.raw, reply.raw, (err) => {
+      if (err) throw err;
+      done();
+    });
   });
   const origins = config.CORS_ORIGINS.split(',')
     .map((origin) => origin.trim())
