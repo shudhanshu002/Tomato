@@ -11,6 +11,7 @@ const LIMITS = {
   ping: { max: 100, seconds: 5 }, // 20 times the normal rate, so sped-up simulations still work
   support: { max: 30, seconds: 60 },
   login: { max: 10, seconds: 60 },
+  account: { max: 50, seconds: 900 },
   register: { max: 60, seconds: 60 },
 } as const;
 

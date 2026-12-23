@@ -57,8 +57,12 @@ export function identityRoutes(
         body: z.object({ email: z.string().max(254), password: z.string().max(200) }),
         response: { 200: session },
       },
-      preHandler: (req, reply) =>
-        limiter.check(reply, 'login', `${req.ip}:${(req.body as { email: string }).email.toLowerCase()}`),
+      preHandler: async (req, reply) => {
+        const email = req.body.email.toLowerCase();
+        await limiter.check(reply, 'login', `${req.ip}:${email}`);
+        // The second limit holds even when every guess comes from a new address.
+        await limiter.check(reply, 'account', email);
+      },
     },
     async (req) => {
       const user = await identity.login(req.body.email, req.body.password);
@@ -80,7 +84,7 @@ export function identityRoutes(
           restaurants: count,
           customers: count,
           near: point,
-          rider_capacity: z.int().min(1).max(10).default(2),
+          rider_capacity: z.int().min(1).max(100).default(2),
         }),
         response: {
           200: z.object({

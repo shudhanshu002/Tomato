@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
@@ -16,7 +17,7 @@ import {
   type ZodTypeProvider,
 } from 'fastify-type-provider-zod';
 import type { Config } from '../config.ts';
-import { AppError, registerErrorHandling } from './errors.ts';
+import { AppError, errorBody, registerErrorHandling } from './errors.ts';
 import { newId } from './ids.ts';
 
 export type App = FastifyInstance<
@@ -32,7 +33,7 @@ const hideTicket = (url = '') => url.replace(/([?&](?:ticket|token)=)[^&]+/g, '$
 export async function createHttp(config: Config): Promise<App> {
   const app = Fastify({
     bodyLimit: 100 * 1024,
-    trustProxy: true,
+    trustProxy: (_address, hop) => hop < config.TRUST_PROXY_HOPS,
     genReqId: () => newId('req'),
     // Fastify logs two lines per request by default. At one ping per rider every 5 s that is mostly noise.
     logController: new LogController({ disableRequestLogging: true }),
@@ -69,7 +70,8 @@ export async function createHttp(config: Config): Promise<App> {
       ms: Math.round(reply.elapsedTime * 10) / 10,
       user: req.user?.id,
     };
-    const routine = reply.statusCode < 400 && req.routeOptions.url?.endsWith('/location');
+    // Pings and the offer list are polled by every rider. At normal log level they would drown the rest.
+    const routine = reply.statusCode < 400 && /\/(location|offers)$/.test(req.routeOptions.url ?? '');
     req.log[routine ? 'debug' : 'info'](entry, 'request');
   });
 
@@ -88,6 +90,12 @@ export async function createHttp(config: Config): Promise<App> {
   const origins = config.CORS_ORIGINS.split(',').filter(Boolean);
   await app.register(cors, { origin: origins.length ? origins : false });
 
+  // Every route can fail in the same few ways, so the docs learn about it here, once.
+  app.addHook('onRoute', (route) => {
+    if (!route.schema || route.schema.hide) return;
+    const response = (route.schema.response ?? {}) as Record<string, unknown>;
+    route.schema.response = { ...response, '4xx': errorBody.describe('What went wrong') };
+  });
   await app.register(swagger, {
     openapi: {
       info: {
@@ -101,6 +109,15 @@ export async function createHttp(config: Config): Promise<App> {
     },
     transform: jsonSchemaTransform,
   });
-  await app.register(swaggerUi, { routePrefix: '/docs' });
+  await app.register(swaggerUi, {
+    routePrefix: '/docs',
+    theme: { title: 'Tomato API' },
+    logo: {
+      type: 'image/svg+xml',
+      content: await readFile(new URL('../../web/icon.svg', import.meta.url)),
+      href: '/docs',
+      target: '_self',
+    },
+  });
   return app;
 }
