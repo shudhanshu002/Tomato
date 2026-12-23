@@ -383,10 +383,22 @@ Design decisions, including how unclear points in the brief were read, are in [`
 
 ## Submission audit
 
-All 369 local tests passed across 18 files. The local production image passed 52 HTTP checks with the real 30-second offer and 60-second
-offline timers. Swagger Parser validated the OpenAPI 3.0.3 document for 21 operations on 18 paths.
+All 370 local tests passed across 18 files, including recovery from a PostgreSQL idle transaction timeout.
+[GitHub Actions](https://github.com/shudhanshu002/Tomato/actions/runs/51374322140) also tested the image against an empty database.
+The local production image passed 52 HTTP checks with the real 30-second offer and 60-second
+offline timers. With two CPUs and 512 MiB, the 500-ping burst had a p95 of 429 ms and the slowest
+tracking update took 31 ms. See [deployment limits](#deploy) for the constrained run.
+Swagger Parser validated the OpenAPI 3.0.3 document for 21 operations on 18 paths.
 The Render blueprint passed [schema validation](https://render.com/schema/render.yaml.json).
 A hosted deployment, external SSE connectivity and grading credentials on that deployment remain unverified.
+
+In a separate local run with 512 MiB and no CPU cap, 100 riders handled 300 orders submitted
+over two minutes with 10% simulated offer ignores and 10× travel speed. The database counted
+298 READY, 262 assigned and 67 delivered by 120 seconds from the first order. The last assignment
+was at 173.0 s and the last delivery at 437.5 s. With `--drain-seconds 480`, the audit finished
+with zero duplicate assignments, zero capacity violations and a peak load of two. Median assignment
+latency from READY was 761 ms, p95 was 31.62 s and 220 of 300 orders were assigned within five seconds.
+The extended delivery window does not change the two-minute counts.
 
 In a local recovery drill a READY order survived an API container restart. Replaying the original creation
 request returned the same ID. Pausing Redis produced a 503 on location updates while the order could still
