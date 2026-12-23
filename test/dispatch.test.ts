@@ -519,3 +519,21 @@ test('a full fleet still expires reservations and resumes dispatch when a rider 
   expect(await t.dispatch.step()).toBe('offered');
   expect((await offers(b))[0]?.order_id).toBe(first);
 });
+
+test('a distance tie across the first search page still considers a compatible route', async () => {
+  const group = await riders(24);
+  const point = offset(NEAR, 0, 100);
+  const report = (r: Actor) => t.locations.ping(r.id, point);
+  await Promise.all(group.map(report));
+  const page = await t.locations.nearest(NEAR, 3000, 16);
+  const match = group.find((r) => !page.some((p) => p.id === r.id))!;
+  const others = group.filter((r) => r.id !== match.id);
+  await t.ctx.db.query('UPDATE riders SET active=capacity WHERE id=ANY($1)', [others.map((r) => r.id)]);
+  await readyOrder();
+  expect(await t.dispatch.step()).toBe('offered');
+  await t.dispatch.accept(match.id, (await offers(match))[0]!.offer_id);
+  await t.ctx.db.query('UPDATE riders SET active=0 WHERE id=ANY($1)', [others.map((r) => r.id)]);
+  const id = await readyOrder();
+  expect(await t.dispatch.step()).toBe('offered');
+  expect(await offers(match)).toMatchObject([{ order_id: id, batched: true }]);
+});

@@ -39,6 +39,16 @@ redis.call('EXPIRE', KEYS[3], 86400)
 redis.call('PUBLISH', ARGV[7], cjson.encode({lat = lat, lng = lng, at = now, speed = speed, heading = tonumber(ARGV[6])}))
 return 1`;
 
+// Read proximity and last-seen scores together so a shift cannot end between
+// the two reads. Return the score to recheck freshness after network delay.
+const NEAREST = `
+local hits = redis.call('GEOSEARCH', KEYS[1], 'FROMLONLAT', ARGV[1], ARGV[2],
+  'BYRADIUS', ARGV[3], 'm', 'ASC', 'COUNT', ARGV[4], 'WITHDIST')
+for _, hit in ipairs(hits) do
+  hit[3] = redis.call('ZSCORE', KEYS[2], hit[1]) or '0'
+end
+return hits`;
+
 const POSITION = `
 local seen = redis.call('ZSCORE', KEYS[1], ARGV[1])
 if not seen or tonumber(seen) <= tonumber(ARGV[2]) then return nil end
@@ -96,24 +106,14 @@ export function createLocations({ redis, config }: Ctx) {
     if (limit <= 0) return [];
     let count = limit;
     for (;;) {
-      const hits = (await redis.geosearch(
-        GEO,
-        'FROMLONLAT',
-        from.lng,
-        from.lat,
-        'BYRADIUS',
-        radiusM,
-        'm',
-        'ASC',
-        'COUNT',
-        count,
-        'WITHDIST',
-      )) as unknown as [string, string][];
-      if (!hits.length) return [];
-      const seen = await redis.zmscore(SEEN, ...hits.map(([id]) => id));
+      const hits = (await redis.eval(NEAREST, 2, GEO, SEEN, from.lng, from.lat, radiusM, count)) as [
+        string,
+        string,
+        string,
+      ][];
       const oldest = cutoff();
       const live = hits
-        .filter((_, i) => Number(seen[i] ?? 0) > oldest)
+        .filter(([, , seen]) => Number(seen) > oldest)
         .map(([id, distance]) => ({ id, distance: Number(distance) }));
       if (hits.length < count || live.length >= limit) return live.slice(0, limit);
       // COUNT applies before the silence check. Look farther only when stale hits filled the page.

@@ -1,4 +1,4 @@
-import { jwtVerify, SignJWT } from 'jose';
+import { decodeJwt, jwtVerify, SignJWT } from 'jose';
 import type { Config } from '../../config.ts';
 
 export const ROLES = ['customer', 'restaurant', 'rider', 'admin'] as const;
@@ -45,20 +45,28 @@ export function createTokens(config: Config) {
   // Repeated rider polls share a verified identity within this app only.
   // Cache neither failures nor stream tickets. Every request still checks permissions and quotas.
   const riders = new Map<string, { user: User; until: number }>();
+  function remember(token: string, user: User, exp: number) {
+    if (user.role !== 'rider' || !user.id.trim() || token.length > 1024) return;
+    const until = Math.min(exp * 1000, Date.now() + 60_000);
+    if (until <= Date.now()) return;
+    if (riders.size >= 4096) riders.delete(riders.keys().next().value!);
+    riders.set(token, { user: { ...user }, until });
+  }
+
   return {
-    signUser: (user: User, ttl = '12h') => sign(user.id, 'api', { role: user.role }, ttl),
+    async signUser({ id, role }: User, ttl = '12h') {
+      const token = await sign(id, 'api', { role }, ttl);
+      // Only this exact token, just signed here, can populate the cache at issuance.
+      // Tokens received from other replicas always go through jwtVerify on a miss.
+      if (role === 'rider') remember(token, { id, role }, decodeJwt(token).exp!);
+      return token;
+    },
     async verifyUser(token: string): Promise<User | null> {
       const hit = riders.get(token);
       if (hit && hit.until > Date.now()) return { ...hit.user };
       if (hit) riders.delete(token);
       const claims = await verify(token, 'api');
-      if (claims?.user.role === 'rider' && token.length <= 1024) {
-        if (riders.size >= 4096) riders.delete(riders.keys().next().value!);
-        riders.set(token, {
-          user: { ...claims.user },
-          until: Math.min(claims.exp * 1000, Date.now() + 60_000),
-        });
-      }
+      if (claims) remember(token, claims.user, claims.exp);
       return claims?.user ?? null;
     },
     // A browser EventSource cannot send headers. This opens one order's stream for one minute and nothing else.

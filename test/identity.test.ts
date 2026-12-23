@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test, vi } from 'vitest';
+import { createTokens } from '../src/modules/identity/tokens.ts';
 import { startApp, type TestApp } from './harness.ts';
 
 let t: TestApp;
@@ -91,4 +92,17 @@ test('repeated rider authentication respects expiry and separates tracking ticke
   } finally {
     vi.useRealTimers();
   }
+});
+
+test('a newly issued rider token is scoped to its signing key and exact lifetime', async () => {
+  const issuer = createTokens(t.config);
+  const replica = createTokens(t.config);
+  const other = createTokens({ ...t.config, JWT_SECRET: 'y'.repeat(40) });
+  const rider = { id: 'rid_cross_replica', role: 'rider' } as const;
+  const live = await issuer.signUser(rider);
+  const expired = await issuer.signUser(rider, '-10s');
+  expect(await issuer.verifyUser(expired)).toBeNull();
+  expect(await replica.verifyUser(live)).toEqual(rider);
+  expect(await other.verifyUser(live)).toBeNull();
+  expect(await issuer.verifyUser(await other.signUser(rider))).toBeNull();
 });

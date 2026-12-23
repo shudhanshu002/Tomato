@@ -46,33 +46,41 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
     );
 
   async function claim(c: Tx) {
-    const { rows } = await c.query<{ order_id: string; attempts: number }>(
-      surge
-        ? // Not enough riders for everyone: whoever has waited longest goes first.
-          `SELECT j.order_id, j.attempts FROM dispatch_jobs j JOIN orders o ON o.id = j.order_id
+    const next = surge
+      ? // Not enough riders for everyone: whoever has waited longest goes first.
+        `SELECT j.order_id, j.attempts FROM dispatch_jobs j JOIN orders o ON o.id = j.order_id
            WHERE j.run_at <= clock_timestamp()
              AND (NOT $1 OR o.rider_id IS NOT NULL OR o.status <> 'READY'
                   OR EXISTS (SELECT 1 FROM offers f WHERE f.order_id = j.order_id AND f.status = 'PENDING'))
-           ORDER BY o.ready_at LIMIT 1 FOR UPDATE OF j SKIP LOCKED`
-        : `SELECT order_id, attempts FROM dispatch_jobs
-           WHERE run_at <= clock_timestamp() ORDER BY run_at LIMIT 1 FOR UPDATE SKIP LOCKED`,
+           ORDER BY o.ready_at, j.order_id LIMIT 1 FOR UPDATE OF j SKIP LOCKED`
+      : `SELECT order_id, attempts FROM dispatch_jobs
+           WHERE run_at <= clock_timestamp() ORDER BY run_at LIMIT 1 FOR UPDATE SKIP LOCKED`;
+    // Acquire the job lock before locking its order, even with parallel workers.
+    const { rows } = await c.query<Order & { attempts: number }>(
+      `WITH job AS MATERIALIZED (${next})
+       SELECT o.*, job.attempts FROM job JOIN orders o ON o.id = job.order_id FOR UPDATE OF o`,
       surge ? [full] : [],
     );
     return rows[0];
   }
 
   /** Nearest rider with room. Riders not asked yet come before riders who let this order go by. */
-  async function pick(c: Tx, order: Order, radius: number, limit = 200): Promise<Candidate | undefined> {
+  async function pick(
+    c: Tx,
+    order: Order,
+    radius: number,
+    limit = surge ? 200 : 16,
+  ): Promise<Candidate | undefined> {
     const near = await locations.nearest(pickup(order), radius, limit);
     if (!near.length) return undefined;
     const to = dropoff(order);
     const { rows } = await c.query<Candidate>(
-      `SELECT r.id, n.distance, past.tries, same.run IS NOT NULL AS batched
+      `SELECT r.id, n.distance, coalesce(past.tries, 0) AS tries, same.run IS NOT NULL AS batched
        FROM unnest($1::text[], $2::float8[]) AS n(id, distance)
        JOIN riders r ON r.id = n.id
-       CROSS JOIN LATERAL (
-         SELECT count(*) AS tries, max(created_at) AS last, bool_or(status = 'DECLINED') AS declined
-         FROM offers WHERE order_id = $3 AND rider_id = r.id) past
+       LEFT JOIN (
+         SELECT rider_id, count(*) AS tries, max(created_at) AS last, bool_or(status = 'DECLINED') AS declined
+         FROM offers WHERE order_id = $3 GROUP BY rider_id) past ON past.rider_id = r.id
        LEFT JOIN LATERAL (
          SELECT true AS run FROM orders o
          WHERE $4 AND o.rider_id = r.id AND o.status = 'READY' AND o.restaurant_id = $5
@@ -82,7 +90,7 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
        WHERE r.active + r.reserved < r.capacity
          AND (past.last IS NULL OR past.last < clock_timestamp()
               - CASE WHEN past.declined THEN interval '5 minutes' ELSE $9 * interval '1 ms' END)
-       ORDER BY past.tries, n.distance, batched DESC, r.id
+       ORDER BY tries, n.distance, batched DESC, r.id
        LIMIT 1`,
       [
         near.map((n) => n.id),
@@ -97,8 +105,12 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
       ],
     );
     // Redis knows proximity, but only Postgres knows which riders still have space.
-    if (near.length === limit && (!rows[0] || rows[0].tries > 0)) {
-      return pick(c, order, radius, limit * 2);
+    // Include the entire distance tie before using batching or ID as a tiebreaker.
+    if (
+      near.length === limit &&
+      (!rows[0] || rows[0].tries > 0 || rows[0].distance === near.at(-1)?.distance)
+    ) {
+      return pick(c, order, radius, Math.max(200, limit * 2));
     }
     return rows[0];
   }
@@ -110,11 +122,10 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
     try {
       result = await tx(db, async (c): Promise<StepResult> => {
         firstOfferAfterS = undefined;
-        const job = await claim(c);
-        if (!job) return 'idle';
-        const order = await lockOrder(c, job.order_id);
-        if (order?.status !== 'READY' || order.rider_id) {
-          await c.query('DELETE FROM dispatch_jobs WHERE order_id = $1', [job.order_id]);
+        const order = await claim(c);
+        if (!order) return 'idle';
+        if (order.status !== 'READY' || order.rider_id) {
+          await c.query('DELETE FROM dispatch_jobs WHERE order_id = $1', [order.id]);
           return 'closed';
         }
 
@@ -139,12 +150,12 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
         }
 
         const maxRadius = config.DISPATCH_RADIUS_M;
-        const radius = surge ? maxRadius : Math.min(SEARCH_STEPS_M[job.attempts] ?? maxRadius, maxRadius);
+        const radius = surge ? maxRadius : Math.min(SEARCH_STEPS_M[order.attempts] ?? maxRadius, maxRadius);
         const rider = await pick(c, order, radius);
         if (!rider) {
           // A freed slot wakes waiting orders anyway. This is for riders who come online or ride into range.
           const delay =
-            radius < maxRadius ? 250 : Math.min(config.DISPATCH_RETRY_MS * (1 + job.attempts / 10), 3_000);
+            radius < maxRadius ? 250 : Math.min(config.DISPATCH_RETRY_MS * (1 + order.attempts / 10), 3_000);
           await runAgain(c, order.id, delay);
           return 'no_rider';
         }

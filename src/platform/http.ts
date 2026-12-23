@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import cors from '@fastify/cors';
@@ -18,7 +19,6 @@ import {
 import helmet from 'helmet';
 import type { Config } from '../config.ts';
 import { AppError, errorBody, registerErrorHandling } from './errors.ts';
-import { newId } from './ids.ts';
 
 export type App = FastifyInstance<
   RawServerDefault,
@@ -32,7 +32,7 @@ export async function createHttp(config: Config): Promise<App> {
   const app = Fastify({
     bodyLimit: 100 * 1024,
     trustProxy: (_address, hop) => hop < config.TRUST_PROXY_HOPS,
-    genReqId: () => newId('req'),
+    genReqId: () => `req_${randomUUID()}`,
     // Fastify logs two lines per request by default. At one ping per rider every 5 s that is mostly noise.
     logController: new LogController({ disableRequestLogging: true }),
     logger: {
