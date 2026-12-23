@@ -73,9 +73,9 @@ export function createOrders({ db }: Ctx, events: Events) {
       [input.restaurant_id],
     );
     return input.items.map((item, i) => {
-      const listed = menu.find((m) =>
-        item.menu_item_id ? m.id === item.menu_item_id : m.name.toLowerCase() === item.name?.toLowerCase(),
-      );
+      const listed =
+        (item.menu_item_id && menu.find((m) => m.id === item.menu_item_id)) ||
+        menu.find((m) => m.name.toLowerCase() === item.name?.toLowerCase());
       const name = listed?.name ?? item.name ?? item.menu_item_id;
       const paise = listed?.price_paise ?? (item.price === undefined ? undefined : toPaise(item.price));
       if (!name || paise === undefined) {
@@ -210,7 +210,7 @@ export function createOrders({ db }: Ctx, events: Events) {
   }
 
   async function changeStatus(user: User, id: string, to: Status): Promise<Order> {
-    const freed = await tx(db, async (c) => {
+    const { updated, freed } = await tx(db, async (c) => {
       const order = await lockOrder(c, id);
       if (!order) throw notFound('Order');
       assertParty(user, order, to);
@@ -229,24 +229,29 @@ export function createOrders({ db }: Ctx, events: Events) {
       }
 
       const refund = to === 'CANCELLED' && order.payment_status === 'PAID';
-      await c.query(
+      // Capture this transition while holding the lock. A read after commit could see the next one.
+      const { rows } = await c.query<Order>(
         `UPDATE orders SET status = $2, ${STAMP[to]} = clock_timestamp()
-         ${refund ? `, payment_status = 'REFUND_DUE'` : ''} WHERE id = $1`,
-        [id, to],
+         ${refund ? `, payment_status = 'REFUND_DUE'` : ''} WHERE id = $1 AND status = $3 RETURNING *`,
+        [id, to, order.status],
       );
+      if (!rows[0]) throw conflict('ILLEGAL_TRANSITION', 'The order status changed');
       await record(c, id, to, user.id);
       if (refund) await record(c, id, 'REFUND_DUE', null);
 
       if (to === 'READY') await enqueue(c, id);
       if (to === 'DELIVERED' && order.rider_id) await releaseActiveSlot(c, order.rider_id);
       if (to === 'CANCELLED') await withdraw(c, id, order.rider_id);
-      return to === 'DELIVERED' || (to === 'CANCELLED' && order.status === 'READY');
+      return {
+        updated: rows[0],
+        freed: to === 'DELIVERED' || (to === 'CANCELLED' && order.status === 'READY'),
+      };
     });
 
     events.orderChanged(id);
     if (to === 'READY') events.dispatchNeeded();
     if (freed) events.slotFreed();
-    return get(id);
+    return updated;
   }
 
   /** Cancels orders that were never paid. Money that still arrives later is marked for refund. */

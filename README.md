@@ -158,6 +158,10 @@ ones you must provide: `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET` (32 characters 
 
 ## Tests
 
+The [order verification report](docs/order-verification.md) lists all 144 role and status combinations,
+concurrent retry outcomes and the SQL query for auditing a single order. Run the two suites against
+dedicated test stores with `npm test -- test/order-matrix.test.ts test/order-concurrency.test.ts --reporter=verbose`.
+
 ```
 npm test              # needs PostgreSQL (database tomato_test) and Redis; both are wiped
 npm run simulate      # 200 orders, 100 riders. Add: -- --orders 300 --url https://...
