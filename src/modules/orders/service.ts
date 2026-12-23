@@ -256,12 +256,12 @@ export function createOrders({ db }: Ctx, events: Events) {
     return rows.map((r) => ({ name: r.name, quantity: r.quantity, price: toRupees(r.price_paise) }));
   }
 
-  async function timeline(orderId: string) {
-    const { rows } = await db.query<{ kind: string; at: Date }>(
-      'SELECT kind, at FROM order_events WHERE order_id = $1 ORDER BY id',
-      [orderId],
+  async function timeline(orderId: string, afterId = 0) {
+    const { rows } = await db.query<{ id: number; kind: string; at: Date }>(
+      'SELECT id, kind, at FROM order_events WHERE order_id = $1 AND id > $2 ORDER BY id',
+      [orderId, afterId],
     );
-    return rows.map((r) => ({ event: r.kind, at: r.at.toISOString() }));
+    return rows.map((r) => ({ id: r.id, event: r.kind, at: r.at.toISOString() }));
   }
 
   async function menu(restaurantId: string) {
