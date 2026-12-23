@@ -30,6 +30,7 @@ const ping = (r: Actor, eastM: number, northM = 0) =>
   t.call('POST', `/api/riders/${r.id}/location`, r.token, offset(NEAR, northM, eastM));
 const offers = async (r: Actor) =>
   (await t.call('GET', `/api/riders/${r.id}/offers`, r.token)).body.offers as {
+    batched: boolean;
     offer_id: string;
     order_id: string;
   }[];
@@ -214,10 +215,46 @@ test('equally near riders favour the one already collecting a compatible order',
   await ping(b!, 300);
   await readyOrder();
   await until(async () => (await t.dispatch.step()) === 'offered');
-  const [second] = (await offers(a!)) as unknown as { batched: boolean }[];
+  const [second] = await offers(a!);
   expect(second?.batched).toBe(true);
   expect(await offers(b!)).toEqual([]);
+  expect((await accept(a!, second!.offer_id)).status).toBe(200);
+  const { rows } = await t.ctx.db.query("SELECT id FROM orders WHERE rider_id=$1 AND status='READY'", [
+    a!.id,
+  ]);
+  expect(rows).toHaveLength(2);
+  for (const status of ['PICKED_UP', 'DELIVERED']) {
+    for (const { id } of rows) expect((await move(id, status, a!)).status).toBe(200);
+  }
+  expect((await t.ctx.db.query('SELECT active,reserved FROM riders WHERE id=$1', [a!.id])).rows[0]).toEqual({
+    active: 0,
+    reserved: 0,
+  });
 });
+
+test.each(['disabled', 'far drop', 'different restaurant', 'already collected'])(
+  'batching excludes %s',
+  async (scenario) => {
+    const rider = (await riders(1))[0]!;
+    await ping(rider, 200);
+    const first = await readyOrder();
+    expect(await t.dispatch.step()).toBe('offered');
+    expect((await accept(rider, (await offers(rider))[0]!.offer_id)).status).toBe(200);
+    if (scenario === 'already collected') expect((await move(first, 'PICKED_UP', rider)).status).toBe(200);
+    if (scenario === 'different restaurant') restaurant = (await t.actors({ riders: 0 })).restaurants[0]!;
+    const id = await readyOrder();
+    if (scenario === 'far drop')
+      await t.ctx.db.query('UPDATE orders SET dropoff_lat=dropoff_lat+0.02 WHERE id=$1', [id]);
+    const original = t.config.BATCHING_ENABLED;
+    try {
+      t.config.BATCHING_ENABLED = scenario !== 'disabled';
+      await until(async () => (await t.dispatch.step()) === 'offered');
+      expect(await offers(rider)).toMatchObject([{ order_id: id, batched: false }]);
+    } finally {
+      t.config.BATCHING_ENABLED = original;
+    }
+  },
+);
 
 test('a rider who vanishes before pickup loses the order to the next one', async () => {
   const [a, b] = await riders(2);
@@ -375,4 +412,58 @@ test('the simulator catches duplicate assignment events and overloaded riders af
     rider.id,
   ]);
   expect(await audit()).toMatchObject({ ok: false, checks: { duplicates: 1, invalid: 1 } });
+});
+
+test('surge wakes the oldest waiting order even if its retry timer is still running', async () => {
+  const rider = (await riders(1, 1))[0]!;
+  await ping(rider, 6500);
+  const oldest = await readyOrder();
+  await t.ctx.db.query("UPDATE dispatch_jobs SET run_at=now()+interval '3 seconds' WHERE order_id=$1", [
+    oldest,
+  ]);
+  for (let i = 0; i < 3; i++) await readyOrder();
+  expect((await t.dispatch.load()).surge).toBe(false);
+  await readyOrder();
+  expect((await t.dispatch.load()).surge).toBe(true);
+  const original = t.config.SURGE_ENABLED;
+  try {
+    t.config.SURGE_ENABLED = false;
+    expect((await t.dispatch.load()).surge).toBe(false);
+    t.config.SURGE_ENABLED = true;
+    await t.dispatch.updateSurge();
+    expect(await t.dispatch.step()).toBe('offered');
+    expect((await offers(rider))[0]?.order_id).toBe(oldest);
+    expect(await t.dispatch.load()).toMatchObject({ waiting: 5, open_offers: 1, surge: false });
+  } finally {
+    t.config.SURGE_ENABLED = original;
+    await t.ctx.db.query("UPDATE orders SET status='CANCELLED'");
+    await t.dispatch.updateSurge();
+  }
+});
+
+test.each(['decline', 'expiry'])('a freed reservation after %s wakes another waiting order', async (mode) => {
+  const rider = (await riders(1, 1))[0]!;
+  await ping(rider, 100);
+  const first = await readyOrder();
+  expect(await t.dispatch.step()).toBe('offered');
+  const [offer] = await offers(rider);
+  const second = await readyOrder();
+  await t.ctx.db.query("UPDATE dispatch_jobs SET run_at=now()+interval '3 seconds' WHERE order_id=$1", [
+    second,
+  ]);
+  if (mode === 'decline') await t.dispatch.decline(rider.id, offer!.offer_id);
+  else {
+    await t.ctx.db.query('UPDATE offers SET expires_at=clock_timestamp() WHERE order_id=$1', [first]);
+    await t.ctx.db.query('UPDATE dispatch_jobs SET run_at=clock_timestamp() WHERE order_id=$1', [first]);
+    expect(await t.dispatch.step()).toBe('expired');
+  }
+  await until(
+    async () =>
+      (
+        await t.ctx.db.query('SELECT run_at<=clock_timestamp() AS due FROM dispatch_jobs WHERE order_id=$1', [
+          second,
+        ])
+      ).rows[0].due,
+    600,
+  );
 });

@@ -37,7 +37,13 @@ export function createRateLimiter({ config, redis, log }: Ctx) {
         log.warn({ err }, 'rate limiter unavailable');
         return;
       }
-      reply.header('ratelimit-limit', max).header('ratelimit-remaining', Math.max(0, max - hits));
+      // Login and support have overlapping quotas. Show the one closest to exhaustion,
+      // or the one that actually refused this request.
+      const remaining = Math.max(0, max - hits);
+      const previous = reply.getHeader('ratelimit-remaining');
+      if (hits > max || previous === undefined || remaining < Number(previous)) {
+        reply.header('ratelimit-limit', max).header('ratelimit-remaining', remaining);
+      }
       if (hits <= max) return;
       const wait = Math.max(1, Math.ceil(msLeft / 1000));
       reply.header('retry-after', wait);

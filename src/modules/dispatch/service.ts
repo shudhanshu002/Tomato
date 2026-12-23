@@ -167,6 +167,8 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
       if (err instanceof LostRace) return 'lost_race';
       throw err;
     }
+    // Notify after commit, when another job can actually reserve the slot.
+    if (result === 'expired') events.slotFreed();
     if (result === 'offered' || result === 'expired') metrics.offers.inc({ outcome: result });
     if (firstOfferAfterS !== undefined) metrics.firstOfferSeconds.observe(Math.max(0, firstOfferAfterS));
     return result;
@@ -234,6 +236,7 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
     metrics.offers.inc({ outcome: 'declined' });
     await db.query('UPDATE dispatch_jobs SET run_at = clock_timestamp() WHERE order_id = $1', [orderId]);
     events.dispatchNeeded();
+    events.slotFreed();
   }
 
   async function openOffers(riderId: string) {
@@ -258,12 +261,12 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
     return rows;
   }
 
-  /** A slot opened up: let the orders that have waited longest try again now. */
+  /** Skip cleanup jobs and live offers so the oldest waiting meals get the freed slots. */
   async function wakeWaiting() {
     await db.query(
       `UPDATE dispatch_jobs SET run_at = clock_timestamp() WHERE order_id IN (
          SELECT j.order_id FROM dispatch_jobs j JOIN orders o ON o.id = j.order_id
-         WHERE j.run_at > clock_timestamp()
+         WHERE j.run_at > clock_timestamp() AND o.status = 'READY' AND o.rider_id IS NULL
            AND NOT EXISTS (SELECT 1 FROM offers f WHERE f.order_id = j.order_id AND f.status = 'PENDING')
          ORDER BY o.ready_at LIMIT 5 FOR UPDATE OF j SKIP LOCKED)`,
     );
@@ -352,7 +355,9 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
     const now = await load();
     if (now.surge !== surge)
       log.info({ surge: now.surge, waiting: now.waiting, free: now.free }, 'surge changed');
+    const enteringSurge = now.surge && !surge;
     surge = now.surge;
+    if (enteringSurge) await wakeWaiting();
     metrics.waitingOrders.set(now.waiting);
     metrics.oldestWaitSeconds.set(Math.max(0, now.oldest_s));
     metrics.ridersOnline.set(now.online);

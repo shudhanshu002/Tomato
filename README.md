@@ -235,12 +235,26 @@ both routing paths and the delay rules without a provider key.
 
 - **Batching.** Among equally near riders, prefer one already collecting at the same restaurant when the two
   drops are less than 1.5 km apart. `BATCHING_ENABLED`
-- **Surge.** When at least five orders are looking for a rider and demand exceeds free riders, serve the oldest
-  ready order first and search the full radius immediately.
-  `SURGE_ENABLED`
-- **Rate limits.** Per user, not per IP, with `Retry-After`. `RATE_LIMIT_ENABLED`
+- **Surge.** When at least five orders need an offer and they outnumber available riders, workers prioritize
+  the oldest READY jobs and search the full radius. A slot release wakes up to five waiting orders.
+  Jobs with an assigned rider or a pending offer keep their existing deadlines. `SURGE_ENABLED`
+- **Rate limits.** Redis shares quotas across API instances. A 429 includes `Retry-After` in seconds.
+  When limits overlap, response headers show the fewest remaining requests or the limit that blocked the call.
+  `RATE_LIMIT_ENABLED`
 - **Control room.** Orders hang from a rail like dockets in a kitchen, and get longer while they wait.
 - **Metrics.** Prometheus format at `/metrics`. Alert on `dispatch_oldest_wait_seconds` first.
+
+| Request                                               | Quota                               | Scope                                    |
+| ----------------------------------------------------- | ----------------------------------- | ---------------------------------------- |
+| Location POST                                         | 100 per 5 seconds                   | Rider                                    |
+| Other authenticated requests, including going offline | 500 per 10 seconds                  | User                                     |
+| Support, in addition to the authenticated quota       | 30 per minute                       | User                                     |
+| Login                                                 | 10 per minute and 50 per 15 minutes | IP and email pair, then email across IPs |
+| Registration                                          | 60 per minute                       | IP                                       |
+
+The limiter logs Redis failures and lets requests proceed during an outage. See the
+[dispatch verification notes](docs/dispatch-verification.md#reusing-capacity-during-a-surge) for the
+slot reuse benchmark and the tests for all three features.
 
 ## Settings
 
@@ -282,20 +296,20 @@ submitted them over 115 seconds, allowed five seconds for preparation and accept
 speed and accepted every offer. The two runs overlapped on one development machine with separate
 databases. These are individual measurements with randomized routes.
 
-| PostgreSQL measurement | Default | Faster travel, all offers answered |
-| --- | ---: | ---: |
-| Placed / READY by 120 s | 300 / 296 | 300 / 300 |
-| Assigned / delivered by 120 s | 257 / 66 | 300 / 212 |
-| Time of last assignment | 176.64 s | 117.27 s |
-| READY to first offer, median / p95 | 27 ms / 21,024 ms | 24 ms / 44 ms |
-| READY to assignment, median / p95 | 659 ms / 31,202 ms | 454 ms / 936 ms |
-| READY to assignment, p99 / max | 41,961 ms / 60,690 ms | 1,015 ms / 1,246 ms |
-| Assigned within 1 s / 5 s of READY | 215 / 225 | 295 / 300 |
-| Expired offers | 33 | 0 |
-| Final deliveries / time of last delivery | 300 / 398.69 s | 300 / 183.35 s |
-| Duplicate assignments / capacity violations | 0 / 0 | 0 / 0 |
-| Peak load per rider / configured capacity | 2 / 2 | 2 / 2 |
-| Unreleased slots after delivery | 0 | 0 |
+| PostgreSQL measurement                      |               Default | Faster travel, all offers answered |
+| ------------------------------------------- | --------------------: | ---------------------------------: |
+| Placed / READY by 120 s                     |             300 / 296 |                          300 / 300 |
+| Assigned / delivered by 120 s               |              257 / 66 |                          300 / 212 |
+| Time of last assignment                     |              176.64 s |                           117.27 s |
+| READY to first offer, median / p95          |     27 ms / 21,024 ms |                      24 ms / 44 ms |
+| READY to assignment, median / p95           |    659 ms / 31,202 ms |                    454 ms / 936 ms |
+| READY to assignment, p99 / max              | 41,961 ms / 60,690 ms |                1,015 ms / 1,246 ms |
+| Assigned within 1 s / 5 s of READY          |             215 / 225 |                          295 / 300 |
+| Expired offers                              |                    33 |                                  0 |
+| Final deliveries / time of last delivery    |        300 / 398.69 s |                     300 / 183.35 s |
+| Duplicate assignments / capacity violations |                 0 / 0 |                              0 / 0 |
+| Peak load per rider / configured capacity   |                 2 / 2 |                              2 / 2 |
+| Unreleased slots after delivery             |                     0 |                                  0 |
 
 The default run filled all 200 slots. Pending offers reserve capacity until acceptance or expiry.
 Of 300 orders, 31 had one expired offer and one had two. Even among the 268 orders without an
@@ -305,7 +319,8 @@ latency. The second run changes both conditions, so it cannot isolate their indi
 The window starts at the first stored order. Assignment means the rider accepted the offer.
 Latency uses PostgreSQL timestamps and nearest-rank percentiles across all 300 orders, including
 those assigned after the window. The simulator continues through delivery, allowing up to five
-extra minutes after the last READY response. Its pass check covers completion and data integrity.
+extra minutes after the last READY response by default. For longer trips, set `--drain-seconds 480`
+to allow eight minutes without changing the submission window. Its pass check covers completion and data integrity.
 Use the separate window counts to judge any two-minute assignment target.
 
 [The database audit](scripts/dispatch-audit.ts) matches each order to its accepted offer and

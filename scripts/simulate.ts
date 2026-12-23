@@ -22,6 +22,7 @@ const { values: args } = parseArgs({
     restaurants: { type: 'string', default: '15' },
     minutes: { type: 'string', default: '2' },
     'finish-seconds': { type: 'string', default: '0' }, // Leave time for the last restaurant to prepare food.
+    'drain-seconds': { type: 'string', default: '300' }, // Extra time for deliveries after the final READY.
     near: { type: 'string', default: '18.5204,73.8567' },
     ignore: { type: 'string', default: '0.1' }, // share of offers a rider never answers
     speed: { type: 'string', default: '10' }, // riders ride this many times faster than real life
@@ -40,6 +41,8 @@ for (const value of [args.minutes, args.speed]) {
 if (!(Number(args.ignore) >= 0 && Number(args.ignore) < 1))
   throw new Error('Ignore must be between 0 and 1 (exclusive of 1)');
 const WINDOW_MS = Number(args.minutes) * 60_000;
+const DRAIN_MS = Number(args['drain-seconds']) * 1000;
+if (!Number.isFinite(DRAIN_MS) || DRAIN_MS <= 0) throw new Error('Invalid --drain-seconds');
 const SPREAD_MS = WINDOW_MS - Number(args['finish-seconds']) * 1000;
 if (!(SPREAD_MS > 0 && SPREAD_MS <= WINDOW_MS)) throw new Error('Invalid --finish-seconds');
 const [lat = 0, lng = 0] = args.near.split(',').map(Number);
@@ -270,12 +273,17 @@ const progress = setInterval(() => {
 }, 15_000);
 
 await Promise.all(Array.from({ length: ORDERS }, (_, i) => order(i)));
-const giveUp = Date.now() + 5 * 60_000;
+const giveUp = Date.now() + DRAIN_MS;
 while (delivered.size < placed.length && Date.now() < giveUp) await sleep(250);
 clearInterval(progress);
 clearTimeout(cutoff);
 finished = true;
 await Promise.all(fleet);
+if (delivered.size < placed.length) {
+  console.error(
+    `Delivery timeout after ${DRAIN_MS / 1000} extra seconds. ${placed.length - acceptedAt.size} unassigned, ${acceptedAt.size - delivered.size} assigned but undelivered.`,
+  );
+}
 
 const waits = (times: Map<string, number>) =>
   [...times].flatMap(([id, at]) => (readyAt.has(id) ? [Math.max(0, at - readyAt.get(id)!)] : []));

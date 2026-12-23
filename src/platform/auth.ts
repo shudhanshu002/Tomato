@@ -23,7 +23,9 @@ export function createGuard(tokens: Tokens, limiter: RateLimiter) {
       if (roles.length && !roles.includes(req.user.role)) {
         throw forbidden(`This needs the role ${roles.join(' or ')}`);
       }
-      await limiter.check(reply, req.routeOptions.url?.endsWith('/location') ? 'ping' : 'api', req.user.id);
+      // Ending a shift must still work after a burst of location updates.
+      const ping = req.method === 'POST' && req.routeOptions.url?.endsWith('/location');
+      await limiter.check(reply, ping ? 'ping' : 'api', req.user.id);
     };
 }
 

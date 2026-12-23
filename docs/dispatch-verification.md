@@ -83,3 +83,73 @@ SELECT count(*) AS ready, count(ms) AS offered,
        max(ms) AS max_ms
 FROM waits;
 ```
+
+## Reusing capacity during a surge
+
+Use disposable test stores as described above.
+
+```sh
+npm test -- test/dispatch.test.ts test/saturation.test.ts test/rate-limit.test.ts --reporter=verbose
+```
+
+The [saturation test](../test/saturation.test.ts) starts with 100 riders holding two orders each and
+100 more orders waiting for a rider. It seeds the database with the queue state, starts the real worker
+and submits ten deliveries through the status API. The test polls the offer service and accepts the
+next offer for each of those riders through the API. PostgreSQL measures the time from each rider's
+delivery to the next assignment on that same rider.
+
+An accepted order can still have a queue entry scheduled for cleanup at its original offer deadline.
+Previously, these entries consumed the five jobs woken by a delivery. The waiting meals stayed asleep
+until their three-second retry. The worker now wakes only unassigned READY orders without pending
+offers. It also wakes waiting orders when surge starts or a rider declines or lets an offer expire.
+The 30-second acceptance window and capacity checks are unchanged.
+
+| Local run                         | Median release to acceptance | p95 release to acceptance |
+| --------------------------------- | ---------------------------: | ------------------------: |
+| Before the fix                    |                     3,155 ms |                  3,206 ms |
+| First run after the fix           |                       112 ms |                    225 ms |
+| Range across five additional runs |                   144–226 ms |                201–329 ms |
+
+Each run measured ten releases, so the nearest-rank p95 is the slowest observation in that run.
+All 50 follow-up assignments finished within 329 ms. This test deliberately polls for offers quickly.
+It isolates the time to reuse newly freed capacity. It excludes the time an order spends waiting for
+a slot to become available.
+
+The [batching tests](../test/dispatch.test.ts) complete both deliveries and check that both slots return.
+They cover distance ties, a closer competitor, incompatible destinations, different restaurants,
+pickup already completed and the disabled feature. The surge tests check the five-order threshold,
+full-radius search, oldest-first scheduling, pending offers and the feature flag.
+
+The [rate limit tests](../test/rate-limit.test.ts) send 150 simultaneous pings from one rider.
+Exactly 100 succeed. With 120 requests split between two API instances, the shared quota still allows
+100. Tests also verify user isolation, reset after Redis expiry, ending a shift after a burst, login,
+registration, support, the general API limit and the disabled feature.
+
+### Full workload after the queue change
+
+The default simulation submitted 300 orders to 100 riders over 120 seconds with 10× simulated
+travel and a 10% probability of leaving an offer unanswered. At 120 seconds, 295 orders were READY
+or further along, 256 had assignments and 58 had arrived. Seven accepted offers were compatible
+batches. The last assignment happened 228.96 seconds after the first order.
+
+| READY to acceptance | Earlier default run | New default run |
+| ------------------- | ------------------: | --------------: |
+| Median              |              659 ms |          702 ms |
+| p95                 |             31.20 s |         41.97 s |
+| Expired offers      |                  33 |              38 |
+
+The longer overall waits remain a limitation. Routes and ignored offers vary between runs.
+The new run averaged 199.95 occupied slots out of 200 across the 74.56 seconds between the first
+and last periods at full capacity. This estimate counts accepted offers from creation through
+delivery, and expired offers from creation through their deadline. Thirty orders had one expiry
+and four had two. New work can only use a slot once it opens.
+
+The simulator timed out at 423 seconds with 298 deliveries. Two riders still had food in transit.
+Both trips resumed separately from their last recorded coordinates at the same simulated speed,
+using the location and order status APIs. The last delivery finished at 450.71 seconds including
+the interruption. The final audit verified all 300 assignments, zero duplicates, a peak of two
+orders per rider, zero capacity violations and zero slots left in use.
+
+For longer routes, the simulator accepts `--drain-seconds` to control the delivery timeout after
+the last READY response. The default remains 300 seconds. A separate 20-order run with 10 riders
+and a 90-second delivery window completed all deliveries and passed the audit.
