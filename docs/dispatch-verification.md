@@ -280,3 +280,102 @@ using the reservation intervals described above. The longest assignment took 73.
 The system still queues when every slot is occupied. Expired offers also add a 30-second
 wait before reassignment. The database audit uses the first order as time zero. A client
 snapshot counted 258 confirmed assignments at its own cutoff, one fewer than the database.
+
+## Direct API on a small CPU
+
+[compose.direct.yaml](../compose.direct.yaml) runs only the API with its background worker,
+PostgreSQL and Redis. No gateway is created. The API listens on port 3000 and trusts zero
+forwarded hops. The API and worker share 0.1 CPU and 512 MiB. The database, Redis and client
+are separate containers on the same computer. Redis has a 25 MB limit with no eviction.
+
+The Docker target named `direct` uses a pinned Bun 1.5.0 image. It copies the application
+and locked npm dependencies from the Node build. Both runtimes use the same Fastify routes,
+authentication, queue, migrations and SQL constraints. The default Docker image, development
+commands and benchmark clients still use Node. GitHub Actions smoke-tests both images.
+
+The direct profile allows 2,500 ms for Redis commands to return on a throttled event loop.
+The default remains 1,000 ms and disconnected clients still fail immediately. The verification
+threshold for 500 location requests remains 1,500 ms at p95. The 30-second offer deadline,
+60-second silence window and 100-request ping quota are unchanged.
+
+### Reproduction
+
+Use a new Compose project for each run. The following POSIX shell commands keep the benchmark
+isolated from an existing development database. The last command removes only the test
+project and its volume. Run once for verification, then repeat on a fresh stack with the
+simulator command in place of verification.
+
+```sh
+export JWT_SECRET="$(openssl rand -hex 32)"
+export ADMIN_PASSWORD="$(openssl rand -hex 24)"
+export TOMATO_PORT=28093
+bench() { docker compose -p tomato-direct-test -f compose.yaml -f compose.direct.yaml "$@"; }
+docker build -t tomato-client .
+bench up -d --build --wait
+docker run --rm --network tomato-direct-test_default tomato-client node scripts/verify.ts http://app:3000
+bench down -v
+```
+
+For a fresh simulation replace the verification command with this command.
+
+```sh
+docker run --rm --network tomato-direct-test_default \
+  -e DATABASE_URL=postgres://tomato:tomato@postgres:5432/tomato \
+  tomato-client node scripts/simulate.ts --url http://app:3000 \
+  --orders 300 --riders 100 --minutes 2 --drain-seconds 480
+```
+
+The extra 480 seconds let trips finish after the last READY response. The simulator measures
+the first two minutes independently from the first order in PostgreSQL. It uses two slots per
+rider, 10× travel speed and a 10% probability of ignoring each offer. An expired offer still
+consumes its slot until the worker releases it.
+
+### Dispatch changes
+
+The worker reserves a rider slot, inserts the offer and reschedules the job in one PostgreSQL
+statement. If another worker takes the last slot, the conditional update returns no row,
+so the insert and reschedule do nothing. The losing worker retries. Expiry now closes the
+offer, releases the slot and schedules the next attempt in one statement as well. Existing
+row locks and unique indexes remain in place.
+
+Concurrent requests with the same quota type share one Redis command for up to 64 hits
+per event loop turn. Each hit increments its own key, including repeat hits from a single
+rider. Redis returns the count and remaining time for each request in sequence.
+
+### Direct load results
+
+On a fresh stack, the first 500-ping burst measured 742 ms p95. A separate fresh run
+passed **52/52** HTTP checks with 1,055 ms ping p95, 1,530 ms from checkout to nearest
+offer and a slowest tracking update of 80 ms. The unanswered offer moved after 30.0 s.
+The unchanged Node baseline measured 4,667 ms ping p95 and passed 51/52 in this round.
+
+The final run on [de22e1b](https://github.com/shudhanshu002/Tomato/commit/de22e1b) used a
+fresh database and ran separately from the HTTP checks. The client saw 299 creation responses
+at its cutoff. PostgreSQL recorded 300 orders within 120 seconds of the first creation.
+
+| Database measurement          | Earlier Node direct | Earlier Node with gateway | Bun direct |
+| ----------------------------- | ------------------: | ------------------------: | ---------: |
+| Placed / ready at 120 s       |           300 / 293 |                 300 / 297 |  300 / 295 |
+| Assigned / delivered at 120 s |            234 / 41 |                  259 / 65 |   256 / 61 |
+| READY to assignment, median   |            24.356 s |                   1.293 s |    1.291 s |
+| READY to assignment, p95      |            61.387 s |                  34.907 s |   40.063 s |
+| Assigned within 5 s           |                  15 |                       229 |        223 |
+| Expired offers                |                  24 |                        32 |         30 |
+| Last assignment               |            211.83 s |                  191.76 s |   193.84 s |
+| Last delivery                 |            517.45 s |                  383.04 s |   440.16 s |
+
+All 300 orders were delivered. The audit found 100 distinct riders, zero invalid histories,
+zero duplicate assignments, zero capacity violations and zero outstanding slots. Peak load
+was two per rider. The median time to first offer was 297 ms and p95 was 34.96 seconds.
+During the simulation, HTTP p95 was 240 ms for location pings, 191 ms for listing offers,
+677 ms for accepting an offer and 1,098 ms for creating an order.
+
+All 200 slots were first occupied 97.13 seconds into the direct run and stayed full for
+63.85 seconds in total, using the reservation intervals above. Of 16 orders that took at
+least 40 seconds to assign, eight had an expired offer. Among the 271 orders with no
+expiry, p95 was still 35.47 seconds. Waiting for free slots remains a bottleneck.
+
+The historical runs used different revisions and randomized trips. The gateway also had
+its own 0.1 CPU. The direct p95 fell 34.7% against the earlier direct run and took 5.16 s
+longer than the best gateway result. These observations cannot isolate the effect of
+the runtime, SQL changes or quota batching.

@@ -367,9 +367,9 @@ Docker Compose is for local use. Its published ports bind to loopback and its cr
 timing a run. Free PostgreSQL expires after 30 days, so schedule judging within that window.
 Free Key Value loses data on restart. Riders must resume location pings to become eligible again.
 
-The local [CPU-limited setup](docs/dispatch-verification.md#running-with-a-cpu-limit) uses a
-separate HAProxy gateway. At 0.1 CPU the app alone exceeded the 1.5 s p95 target in the 500-ping
-burst. The gateway configuration passed on the first run. Hosted performance remains unmeasured.
+The local [direct API setup](docs/dispatch-verification.md#direct-api-on-a-small-cpu) runs
+the API and worker together on 0.1 CPU with 512 MiB. It uses the optional Bun image and
+requires no gateway. The default Docker image uses Node. Hosted performance remains unmeasured.
 
 ## Known limits
 
@@ -383,8 +383,13 @@ Design decisions, including how unclear points in the brief were read, are in [`
 
 ## Submission audit
 
-All 375 local tests passed across 18 files, including recovery from a PostgreSQL idle transaction timeout.
-[GitHub Actions](https://github.com/shudhanshu002/Tomato/actions/runs/51383444421) also tested the image against an empty database.
+[GitHub Actions](https://github.com/shudhanshu002/Tomato/actions/runs/51415544551) passed lint,
+type checking, the test suite and smoke tests for both images.
+The [direct API run](docs/dispatch-verification.md#direct-load-results) passed all 52 HTTP checks
+at 0.1 CPU with 1,055 ms ping p95. Of 300 orders, 256 were assigned in the first two minutes.
+All 300 were delivered with zero duplicates or capacity violations. Assignment p95 was 40.06 s.
+
+In an earlier run, all 375 local tests passed across 18 files, including recovery from a PostgreSQL idle transaction timeout.
 The local production image passed 52 HTTP checks with the real 30-second offer and 60-second
 offline timers. With two CPUs and 512 MiB, the 500-ping burst had a p95 of 429 ms and the slowest
 tracking update took 31 ms. See [deployment limits](#deploy) for the constrained run.
@@ -392,8 +397,8 @@ Swagger Parser validated the OpenAPI 3.0.3 document for 21 operations on 18 path
 The Render blueprint passed [schema validation](https://render.com/schema/render.yaml.json).
 A hosted deployment, external SSE connectivity and grading credentials on that deployment remain unverified.
 
-[Constrained benchmark and reproduction steps](docs/dispatch-verification.md#running-with-a-cpu-limit)
-cover 100 riders, 300 orders and the HTTP verification suite. With the app capped at 0.1 CPU,
+The [earlier Node benchmark](docs/dispatch-verification.md#running-with-a-cpu-limit)
+covered 100 riders, 300 orders and the HTTP verification suite. With the app capped at 0.1 CPU,
 the first verification through the separate 0.1-CPU gateway passed 52/52 checks with a
 500-ping p95 of 896 ms. Direct verification passed 51/52 with a ping p95 of 3,600 ms.
 [Load test results](docs/dispatch-verification.md#first-run-and-saturation-results) show 259 assignments
