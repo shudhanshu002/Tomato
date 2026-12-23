@@ -367,9 +367,9 @@ Docker Compose is for local use. Its published ports bind to loopback and its cr
 timing a run. Free PostgreSQL expires after 30 days, so schedule judging within that window.
 Free Key Value loses data on restart. Riders must resume location pings to become eligible again.
 
-Check burst latency separately on the judging host. In a local Docker stress test limited to
-0.1 CPU and 512 MiB, 500 rapid location updates from 100 riders exceeded the 1.5 s p95 target.
-This is a local resource constraint test. Hosted performance remains unmeasured.
+The local [CPU-limited setup](docs/dispatch-verification.md#running-with-a-cpu-limit) uses a
+separate HAProxy gateway. At 0.1 CPU the app alone exceeded the 1.5 s p95 target in the 500-ping
+burst. The gateway configuration passed on the first run. Hosted performance remains unmeasured.
 
 ## Known limits
 
@@ -383,8 +383,8 @@ Design decisions, including how unclear points in the brief were read, are in [`
 
 ## Submission audit
 
-All 373 local tests passed across 18 files, including recovery from a PostgreSQL idle transaction timeout.
-[GitHub Actions](https://github.com/shudhanshu002/Tomato/actions/runs/51379323194) also tested the image against an empty database.
+All 375 local tests passed across 18 files, including recovery from a PostgreSQL idle transaction timeout.
+[GitHub Actions](https://github.com/shudhanshu002/Tomato/actions/runs/51383444421) also tested the image against an empty database.
 The local production image passed 52 HTTP checks with the real 30-second offer and 60-second
 offline timers. With two CPUs and 512 MiB, the 500-ping burst had a p95 of 429 ms and the slowest
 tracking update took 31 ms. See [deployment limits](#deploy) for the constrained run.
@@ -394,8 +394,10 @@ A hosted deployment, external SSE connectivity and grading credentials on that d
 
 [Constrained benchmark and reproduction steps](docs/dispatch-verification.md#running-with-a-cpu-limit)
 cover 100 riders, 300 orders and the HTTP verification suite. With the app capped at 0.1 CPU,
-a warm run through a separate 0.1-CPU gateway passed all 52 checks. The first run through the
-gateway and the direct run passed 51. The 500-ping burst exceeded the 1.5 s p95 target on both.
+the first verification through the separate 0.1-CPU gateway passed 52/52 checks with a
+500-ping p95 of 896 ms. Direct verification passed 51/52 with a ping p95 of 3,600 ms.
+[Load test results](docs/dispatch-verification.md#first-run-and-saturation-results) show 259 assignments
+in two minutes and a 34.91 s assignment p95 over the full run. The fleet reached its 200-slot limit.
 
 In an earlier local run with 512 MiB and no CPU cap, 100 riders handled 300 orders submitted
 over two minutes with 10% simulated offer ignores and 10× travel speed. The database counted
@@ -420,7 +422,7 @@ In both cases liveness stayed at 200. After recovery, the queued order received 
 | M6 Payments                  | [Webhook](src/modules/payments/routes.ts)                                               | [Payments](test/payments.test.ts)                                                  | Passed signature, replay and amount checks                                                                                        |
 | M7 Grounded support          | [Support](src/modules/support/service.ts), [tools](src/modules/support/tools.ts)        | [Support](test/support.test.ts), [delay rules](test/delay.test.ts)                 | Passed with templates and a controlled provider. External model untested                                                          |
 | G1 Dispatch races            | [Queue](src/modules/dispatch/queue.ts)                                                  | [Concurrent workers](test/dispatch-locks.test.ts)                                  | Passed, including worker termination                                                                                              |
-| G2 Moving riders             | [Simulator](scripts/simulate.ts)                                                        | [Database audit](scripts/dispatch-audit.ts)                                        | 300 orders submitted locally. Latest default run timed out at 298 deliveries. Final two completed separately                      |
+| G2 Moving riders             | [Simulator](scripts/simulate.ts)                                                        | [Database audit](scripts/dispatch-audit.ts)                                        | 300 orders submitted locally. The latest constrained run delivered all 300 and passed the database audit.                         |
 | Bonus batching               | [Candidate selection](src/modules/dispatch/service.ts)                                  | [Batching](test/dispatch.test.ts)                                                  | Passed both deliveries and slot release                                                                                           |
 | Bonus surge                  | [Surge scheduling](src/modules/dispatch/service.ts)                                     | [Saturation](test/saturation.test.ts)                                              | Passed controlled slot reuse test                                                                                                 |
 | Bonus rate limits            | [Redis quotas](src/platform/rate-limit.ts)                                              | [Rate limits](test/rate-limit.test.ts)                                             | Passed across two API instances                                                                                                   |

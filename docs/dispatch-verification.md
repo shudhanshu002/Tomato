@@ -199,7 +199,8 @@ the last READY. The two-minute results always use the database clock starting at
   A released slot resumes matching immediately. Housekeeping also checks for newly online riders.
 - Acceptance transfers the reserved slot, records the assignment and updates the order in one
   database statement inside the existing transaction. The order lock and expiry check still apply.
-### Local results with the CPU limit
+
+### Earlier results with the CPU limit
 
 The initial direct run on the previous release passed 51 of 52 HTTP checks. Its 500-ping
 burst measured 6,437 ms at p95. On the revised image the same check measured 3,432 ms
@@ -234,3 +235,48 @@ Assignment delays remain significant. All 200 slots were occupied for a combined
 43.29 seconds in the pooled run, counting accepted offers from creation until delivery
 and expired reservations until their deadline. Even the 264 orders without an expiry
 had a p95 assignment time of 45.661 seconds. Reusing connections cannot remove that queue.
+
+### First run and saturation results
+
+On [5bfb682](https://github.com/shudhanshu002/Tomato/commit/5bfb682), the first verification
+after a fresh Compose startup passed all 52 checks through the gateway. The API began
+listening 14.8 s after container start. The 896 ms figure below measures the first burst
+of 500 pings after readiness, excluding startup. The test used no warm-up run. A separate
+fresh stack bypassing the gateway passed 51 of 52 checks with 3,600 ms ping p95. The
+1,500 ms threshold and the original simulator were unchanged.
+
+The server caches the exact rider JWT it just signed, with the same expiry and size
+bounds as a verified incoming token. A cache miss still requires verification. Request IDs
+use Node's UUID generator. Dispatch reads each job and locks the matching order in one
+database call. Redis returns distance and freshness together. Outside surges, the worker
+starts with 16 nearby riders and expands if it cannot choose an untried rider or a distance
+tie crosses the page boundary. During surges the initial search still covers 200 riders.
+
+The workload used a separate fresh stack, 100 riders, two slots each, 300 orders over 120 s,
+10× travel speed and a 10% probability of ignoring each offer. Both runs used the same
+resource limits from the overlay. The comparison describes two observations. Random routes,
+ignored offers and machine load vary.
+
+| Measurement                                          | Earlier pooled run | Revised pooled run |
+| ---------------------------------------------------- | -----------------: | -----------------: |
+| First burst p95                                      |           2,195 ms |             896 ms |
+| Placed / ready at 120 s                              |          300 / 292 |          300 / 297 |
+| Assigned / delivered at 120 s                        |           233 / 44 |           259 / 65 |
+| READY to first offer, median                         |            2.384 s |            0.299 s |
+| READY to assignment, median                          |            6.299 s |            1.293 s |
+| READY to assignment, p95                             |           48.954 s |           34.907 s |
+| Assignment p95 for orders without an expiry          |           45.661 s |           22.271 s |
+| Assigned within 5 s                                  |                108 |                229 |
+| Expired offers                                       |                 40 |                 32 |
+| Last assignment                                      |           197.18 s |           191.76 s |
+| Last delivery                                        |           443.02 s |           383.04 s |
+| Delivered by the end                                 |                300 |                300 |
+| Peak load per rider                                  |                  2 |                  2 |
+| Invalid histories / duplicates / capacity violations |          0 / 0 / 0 |          0 / 0 / 0 |
+| Outstanding slots at the end                         |                  0 |                  0 |
+
+The revised fleet first filled all slots at 93.96 s and spent a combined 56.42 s at capacity,
+using the reservation intervals described above. The longest assignment took 73.32 s.
+The system still queues when every slot is occupied. Expired offers also add a 30-second
+wait before reassignment. The database audit uses the first order as time zero. A client
+snapshot counted 258 confirmed assignments at its own cutoff, one fewer than the database.
