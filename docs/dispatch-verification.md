@@ -199,3 +199,38 @@ the last READY. The two-minute results always use the database clock starting at
   A released slot resumes matching immediately. Housekeeping also checks for newly online riders.
 - Acceptance transfers the reserved slot, records the assignment and updates the order in one
   database statement inside the existing transaction. The order lock and expiry check still apply.
+### Local results with the CPU limit
+
+The initial direct run on the previous release passed 51 of 52 HTTP checks. Its 500-ping
+burst measured 6,437 ms at p95. On the revised image the same check measured 3,432 ms
+directly and 2,195 ms on the first verification through the capped gateway. Both missed
+the 1,500 ms target. The second verification through the gateway passed all 52 checks
+with 1,001 ms p95 and a 456 ms checkout-to-offer time. With 40 open SSE streams that
+had each received a snapshot, a separate offer poll returned in 12 ms.
+
+Both load runs submitted 300 orders in two minutes with 100 moving riders, capacity two,
+10× travel and a 10% probability of ignoring an offer. The first run tested the worker
+and polling changes directly. The second also used the combined acceptance write and
+the separate gateway. Routes, ignored offers and host load varied. These are individual
+observations, not an isolated estimate of the benefit from any one change.
+
+| Database measurement                                 |    Direct |    Pooled |
+| ---------------------------------------------------- | --------: | --------: |
+| Placed / ready at 120 s                              | 300 / 293 | 300 / 292 |
+| Assigned / delivered at 120 s                        |  234 / 41 |  233 / 44 |
+| READY to first offer, median                         |  22.336 s |   2.384 s |
+| READY to assignment, median                          |  24.356 s |   6.299 s |
+| READY to assignment, p95                             |  61.387 s |  48.954 s |
+| Assigned within 5 s                                  |        15 |       108 |
+| Expired offers                                       |        24 |        40 |
+| Last assignment                                      |  211.83 s |  197.18 s |
+| Last delivery                                        |  517.45 s |  443.02 s |
+| Delivered by the end                                 |       300 |       300 |
+| Peak load per rider                                  |         2 |         2 |
+| Invalid histories / duplicates / capacity violations | 0 / 0 / 0 | 0 / 0 / 0 |
+| Slots still occupied at the end                      |         0 |         0 |
+
+Assignment delays remain significant. All 200 slots were occupied for a combined
+43.29 seconds in the pooled run, counting accepted offers from creation until delivery
+and expired reservations until their deadline. Even the 264 orders without an expiry
+had a p95 assignment time of 45.661 seconds. Reusing connections cannot remove that queue.
