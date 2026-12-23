@@ -32,6 +32,16 @@ export const metrics = {
     registers,
   }),
   ridersOnline: new Gauge({ name: 'riders_online', help: 'Riders heard from recently', registers }),
+  unanswered: new Counter({
+    name: 'orders_unanswered_total',
+    help: 'Paid orders cancelled because the restaurant never replied. Each one is owed a refund.',
+    registers,
+  }),
+  kitchenOverdue: new Gauge({
+    name: 'orders_overdue_in_kitchen',
+    help: 'Accepted orders still not ready 30 minutes past their cooking time. Someone should call.',
+    registers,
+  }),
   silentCarriers: new Gauge({
     name: 'riders_silent_with_food',
     help: 'Riders we cannot hear who have already picked food up. Someone should call them.',

@@ -273,6 +273,37 @@ export function createOrders({ db }: Ctx, events: Events) {
     return rows.length;
   }
 
+  /** The customer has paid and nobody is cooking. Give up for them and mark the money for refund. */
+  async function expireUnanswered(olderThanMinutes: number): Promise<number> {
+    const { rows } = await db.query<{ id: string }>(
+      `WITH stale AS (
+         SELECT id FROM orders
+         WHERE status = 'PLACED' AND payment_status = 'PAID'
+           AND paid_at < now() - $1 * interval '1 minute'
+         ORDER BY paid_at LIMIT 200 FOR UPDATE SKIP LOCKED),
+       gone AS (
+         UPDATE orders SET status = 'CANCELLED', payment_status = 'REFUND_DUE', cancelled_at = now()
+         FROM stale WHERE orders.id = stale.id RETURNING orders.id),
+       history AS (
+         INSERT INTO order_events(order_id, kind)
+         SELECT id, kind FROM gone CROSS JOIN (VALUES (1, 'CANCELLED'), (2, 'REFUND_DUE')) AS e(n, kind)
+         ORDER BY id, n)
+       SELECT id FROM gone`,
+      [olderThanMinutes],
+    );
+    for (const { id } of rows) events.orderChanged(id);
+    return rows.length;
+  }
+
+  /** Accepted, but still not ready half an hour after the kitchen said it would be. */
+  async function overdueInKitchen(): Promise<number> {
+    const { rows } = await db.query<{ n: number }>(
+      `SELECT count(*) AS n FROM orders
+       WHERE status = 'ACCEPTED' AND accepted_at < now() - (prep_minutes + 30) * interval '1 minute'`,
+    );
+    return rows[0]!.n;
+  }
+
   /** A client retries within minutes. After a week a key is only taking up space. */
   const forgetOldKeys = () =>
     db.query(`DELETE FROM idempotency_keys WHERE created_at < now() - interval '7 days'`);
@@ -341,6 +372,8 @@ export function createOrders({ db }: Ctx, events: Events) {
     list,
     changeStatus,
     expireUnpaid,
+    expireUnanswered,
+    overdueInKitchen,
     forgetOldKeys,
     items,
     timeline,

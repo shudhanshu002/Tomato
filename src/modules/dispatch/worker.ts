@@ -1,5 +1,6 @@
 import type { Ctx } from '../../platform/context.ts';
 import type { Events } from '../../platform/events.ts';
+import { metrics } from '../../platform/metrics.ts';
 import type { Orders } from '../orders/service.ts';
 import type { Dispatch } from './service.ts';
 
@@ -47,7 +48,15 @@ export function createWorker(
       try {
         await dispatch.updateSurge();
         if (second % 5 === 0) await dispatch.releaseSilentRiders();
-        if (second % 60 === 0) await orders.expireUnpaid(config.UNPAID_EXPIRES_MINUTES);
+        if (second % 60 === 0) {
+          await orders.expireUnpaid(config.UNPAID_EXPIRES_MINUTES);
+          const unanswered = await orders.expireUnanswered(config.UNANSWERED_EXPIRES_MINUTES);
+          if (unanswered) {
+            metrics.unanswered.inc(unanswered);
+            log.warn({ orders: unanswered }, 'restaurants did not answer paid orders, refunds are due');
+          }
+          metrics.kitchenOverdue.set(await orders.overdueInKitchen());
+        }
         if (second % 3600 === 0) await orders.forgetOldKeys();
       } catch (err) {
         log.error({ err }, 'dispatch housekeeping failed');

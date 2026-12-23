@@ -12,4 +12,5 @@
 | Can a customer cancel?                            | Until the food is READY                                                                                           | `orders/transitions.ts`                        |
 | Someone else's order                              | 404 rather than 403, so ids cannot be probed                                                                      | `getFor` in `orders/service.ts`                |
 | Orders nobody pays for                            | Cancelled after 30 minutes                                                                                        | `UNPAID_EXPIRES_MINUTES`                       |
+| Paid orders the restaurant never answers          | Cancelled after 15 minutes and marked REFUND_DUE                                                                  | `UNANSWERED_EXPIRES_MINUTES`                   |
 | Orders already picked up when a rider goes silent | Left with that rider and flagged for ops                                                                          | `releaseSilentRiders` in `dispatch/service.ts` |

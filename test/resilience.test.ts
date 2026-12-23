@@ -80,6 +80,46 @@ test('orders nobody pays for are cancelled, paid and recent ones are not', async
   expect(statuses).toEqual(['CANCELLED', 'PLACED', 'PLACED']);
 });
 
+test('a paid order the restaurant ignores is cancelled once, with a refund due', async () => {
+  const [ignored, answered, fresh] = [await place(), await place(), await place()];
+  const ids = [ignored.id, answered.id, fresh.id];
+  await t.ctx.db.query(`UPDATE orders SET payment_status = 'PAID', paid_at = now() WHERE id = ANY($1)`, [
+    ids,
+  ]);
+  await t.ctx.db.query(`UPDATE orders SET paid_at = now() - interval '16 minutes' WHERE id = ANY($1)`, [
+    ids.slice(0, 2),
+  ]);
+  const accepted = await t.call('POST', `/api/orders/${answered.id}/status`, restaurant.token, {
+    status: 'ACCEPTED',
+  });
+  expect(accepted.status).toBe(200);
+
+  // Two workers do this chore at the same time.
+  const cancelled = await Promise.all([t.orders.expireUnanswered(15), t.orders.expireUnanswered(15)]);
+  expect(cancelled.reduce((a, b) => a + b)).toBe(1);
+  const read = async (id: string) => (await t.call('GET', `/api/orders/${id}`, customer.token)).body;
+  const gone = await read(ignored.id);
+  expect(gone).toMatchObject({ status: 'CANCELLED', payment_status: 'REFUND_DUE' });
+  expect(gone.timeline.slice(-2).map((e: { event: string }) => e.event)).toEqual(['CANCELLED', 'REFUND_DUE']);
+  expect([(await read(answered.id)).status, (await read(fresh.id)).status]).toEqual(['ACCEPTED', 'PLACED']);
+  const late = await t.call('POST', `/api/orders/${ignored.id}/status`, restaurant.token, {
+    status: 'ACCEPTED',
+  });
+  expect(late.status).toBe(409);
+});
+
+test('a kitchen that goes quiet is counted, not cancelled', async () => {
+  const order = await place();
+  const before = await t.orders.overdueInKitchen();
+  await t.ctx.db.query(
+    `UPDATE orders SET payment_status = 'PAID', status = 'ACCEPTED', paid_at = now(),
+       accepted_at = now() - (prep_minutes + 31) * interval '1 minute' WHERE id = $1`,
+    [order.id],
+  );
+  expect(await t.orders.overdueInKitchen()).toBe(before + 1);
+  expect((await t.orders.get(order.id)).status).toBe('ACCEPTED');
+});
+
 test('changing IP address does not get around the login limit', async () => {
   const tries = [];
   for (let i = 0; i < 51; i++) {

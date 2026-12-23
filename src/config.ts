@@ -42,6 +42,8 @@ const schema = z.object({
   REOFFER_AFTER_MS: z.coerce.number().int().nonnegative().default(15_000),
   // An order nobody pays for is cancelled, so it does not sit in the customer's list for ever.
   UNPAID_EXPIRES_MINUTES: z.coerce.number().int().positive().default(30),
+  // A paid order the restaurant never answers is cancelled and marked for refund.
+  UNANSWERED_EXPIRES_MINUTES: z.coerce.number().int().positive().default(15),
   // A rider this silent before pickup loses the order to someone else.
   UNASSIGN_AFTER_MS: z.coerce.number().int().positive().default(180_000),
 
