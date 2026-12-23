@@ -1,0 +1,78 @@
+#order {
+  display: grid;
+  grid-template-columns: minmax(340px, 5fr) 7fr;
+  min-height: 100dvh;
+}
+
+#map {
+  order: 2;
+  min-height: 46dvh;
+}
+
+#card {
+  display: flex;
+  flex-direction: column;
+  padding: clamp(24px, 5vw, 72px) clamp(20px, 4vw, 56px);
+}
+
+#headline {
+  margin: 0 0 14px;
+  font-size: clamp(44px, 6.4vw, 92px);
+  font-weight: 620;
+  font-stretch: 74%;
+  line-height: 0.94;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+
+#sentence {
+  max-width: 34ch;
+  margin: 0;
+  font-size: 19px;
+}
+
+#steps {
+  margin: auto 0 0;
+  padding: 40px 0 0;
+  list-style: none;
+}
+
+#steps li {
+  display: grid;
+  grid-template-columns: 5.6em 1fr;
+  padding: 9px 0;
+  border-top: 1px solid var(--rule);
+}
+
+#steps time {
+  color: var(--quiet);
+}
+
+#steps li:last-child {
+  font-weight: 640;
+}
+
+.pin {
+  width: 18px;
+  height: 18px;
+  border: 3px solid var(--paper);
+  background: var(--ink);
+}
+
+.pin.rider {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--vine);
+}
+
+@media (max-width: 760px) {
+  #order {
+    grid-template-columns: 1fr;
+    grid-template-rows: 44dvh 1fr;
+  }
+  #map {
+    order: 0;
+    min-height: 0;
+  }
+}

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Control room · Tomato</title>
+    <link rel="icon" href="/icon.svg" />
+    <link rel="stylesheet" href="/vendor/maplibre/maplibre-gl.css" />
+    <link rel="stylesheet" href="/base.css" />
+    <link rel="stylesheet" href="/control.css" />
+    <script type="module" src="/control.js"></script>
+  </head>
+  <body>
+    <section class="gate" id="gate" hidden>
+      <h1>Control room</h1>
+      <p>Tomato dispatch, admins only</p>
+      <form>
+        <label>Email <input name="email" type="email" autocomplete="username" required /></label>
+        <label>Password <input name="password" type="password" autocomplete="current-password" required /></label>
+        <button type="submit">Sign in</button>
+        <div class="problem" role="alert"></div>
+      </form>
+    </section>
+
+    <main id="room" hidden>
+      <section id="map" aria-label="Map of riders and live orders"></section>
+      <ol id="rail" aria-label="Live orders, longest waiting first"></ol>
+      <p id="quiet" hidden>No live orders. New ones will hang here.</p>
+      <p id="state" role="status"></p>
+      <aside id="detail" aria-label="Order detail" hidden></aside>
+    </main>
+  </body>
+</html>

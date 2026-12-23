@@ -1,0 +1,225 @@
+#room {
+  position: fixed;
+  inset: 0;
+}
+
+#map {
+  position: absolute;
+  inset: 0;
+}
+
+/* The steel rail over a kitchen pass. Dockets hang from it and grow while they wait. */
+#rail {
+  position: absolute;
+  inset: 0 0 auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  padding: 9px 16px 28px;
+  list-style: none;
+  overflow-x: auto;
+  scrollbar-width: none;
+  pointer-events: none;
+}
+
+#room::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 14px;
+  background: var(--ink);
+  z-index: 1;
+}
+
+.docket {
+  position: relative;
+  flex: none;
+  width: 118px;
+  height: calc(104px + var(--wait) * 5px);
+  padding: 16px 10px 14px;
+  border: 0;
+  background: var(--paper);
+  text-align: left;
+  pointer-events: auto;
+  filter: drop-shadow(0 1px 1px rgb(22 32 26 / 0.35));
+  /* torn off the printer */
+  clip-path: polygon(
+    0 0,
+    100% 0,
+    100% calc(100% - 6px),
+    90% 100%,
+    80% calc(100% - 6px),
+    70% 100%,
+    60% calc(100% - 6px),
+    50% 100%,
+    40% calc(100% - 6px),
+    30% 100%,
+    20% calc(100% - 6px),
+    10% 100%,
+    0 calc(100% - 6px)
+  );
+  transition: height 0.6s ease-out;
+}
+
+.docket .code {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.docket .age {
+  display: block;
+  margin: 2px 0 4px;
+  font-size: 32px;
+  font-weight: 560;
+  font-stretch: 68%;
+  line-height: 1;
+  letter-spacing: -0.01em;
+}
+
+.docket .age small {
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.docket .stage {
+  display: block;
+  padding-top: 5px;
+  border-top: 1px solid var(--rule);
+  font-size: 13px;
+  font-stretch: 84%;
+  line-height: 1.2;
+}
+
+.docket[data-mark="late"] {
+  color: var(--tomato);
+}
+
+.docket[data-mark="offer"] .stage {
+  border-top: 4px solid var(--turmeric);
+}
+
+.docket[aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+#quiet {
+  position: absolute;
+  top: 26px;
+  left: 16px;
+  margin: 0;
+  color: var(--quiet);
+}
+
+#state {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  margin: 0;
+  padding: 10px 16px;
+  background: var(--paper);
+  font-size: 17px;
+  font-stretch: 88%;
+}
+
+#state b {
+  font-weight: 640;
+}
+
+#state .bad {
+  color: var(--tomato);
+}
+
+/* Clear of the status line under it. */
+#map .maplibregl-ctrl-bottom-left {
+  bottom: 48px;
+}
+
+#detail {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: min(340px, 100%);
+  max-height: 62dvh;
+  overflow: auto;
+  padding: 18px 20px 20px;
+  background: var(--paper);
+  border-top: 3px solid var(--ink);
+}
+
+#detail header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+#detail h2 {
+  margin: 0;
+  font-size: 28px;
+  font-stretch: 74%;
+  font-weight: 620;
+}
+
+#detail header button {
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  text-decoration: underline;
+}
+
+#detail .why {
+  margin: 6px 0 14px;
+}
+
+#detail dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 14px;
+  margin: 0 0 14px;
+}
+
+#detail dt {
+  color: var(--quiet);
+}
+
+#detail dd {
+  margin: 0;
+  text-align: right;
+}
+
+.steps {
+  margin: 0 0 16px;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--rule);
+  list-style: none;
+}
+
+.steps li {
+  display: flex;
+  justify-content: space-between;
+  padding: 3px 0;
+}
+
+.steps time {
+  color: var(--quiet);
+}
+
+#detail a {
+  color: inherit;
+}
+
+@media (max-width: 640px) {
+  #detail {
+    border-top-width: 3px;
+    z-index: 2;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .docket {
+    transition: none;
+  }
+}

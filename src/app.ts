@@ -26,6 +26,7 @@ import { createHttp } from './platform/http.ts';
 import { metrics, registry } from './platform/metrics.ts';
 import { createRateLimiter } from './platform/rate-limit.ts';
 import { createRedis, createSubscriber } from './platform/redis.ts';
+import { serveWeb } from './platform/web.ts';
 
 /** Builds the whole service from its config. Tests use this too, so what they exercise is what ships. */
 export async function createApp(config: Config) {
@@ -90,6 +91,8 @@ export async function createApp(config: Config) {
   trackingRoutes(app, tracking, orders, tokens, guard);
   supportRoutes(app, support, guard, limiter);
   opsRoutes(app, ctx, dispatch, locations, guard);
+
+  await serveWeb(app);
 
   // Open streams never end by themselves, and close() would wait for them for ever.
   app.addHook('preClose', async () => tracking.closeAll());

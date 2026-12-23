@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Your order · Tomato</title>
+    <link rel="icon" href="/icon.svg" />
+    <link rel="stylesheet" href="/vendor/maplibre/maplibre-gl.css" />
+    <link rel="stylesheet" href="/base.css" />
+    <link rel="stylesheet" href="/track.css" />
+    <script type="module" src="/track.js"></script>
+  </head>
+  <body>
+    <section class="gate" id="gate" hidden>
+      <h1>Your order</h1>
+      <p>Sign in to see where it is</p>
+      <form>
+        <label>Email <input name="email" type="email" autocomplete="username" required /></label>
+        <label>Password <input name="password" type="password" autocomplete="current-password" required /></label>
+        <button type="submit">Sign in</button>
+        <div class="problem" role="alert"></div>
+      </form>
+    </section>
+
+    <main id="order" hidden>
+      <section id="map" aria-label="Map of your rider"></section>
+      <section id="card">
+        <h1 id="headline" aria-live="polite">Finding your order</h1>
+        <p id="sentence"></p>
+        <p id="offline" class="problem" role="status"></p>
+        <ol id="steps"></ol>
+      </section>
+    </main>
+  </body>
+</html>
