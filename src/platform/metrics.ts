@@ -1,0 +1,36 @@
+import { Counter, collectDefaultMetrics, Gauge, Histogram, Registry } from 'prom-client';
+
+export const registry = new Registry();
+collectDefaultMetrics({ register: registry });
+
+const registers = [registry];
+
+export const metrics = {
+  httpSeconds: new Histogram({
+    name: 'http_request_duration_seconds',
+    help: 'Time to answer a request',
+    labelNames: ['method', 'route', 'status'],
+    buckets: [0.005, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1, 2.5],
+    registers,
+  }),
+  firstOfferSeconds: new Histogram({
+    name: 'dispatch_ready_to_first_offer_seconds',
+    help: 'From READY to the first offer',
+    buckets: [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120],
+    registers,
+  }),
+  offers: new Counter({
+    name: 'dispatch_offers_total',
+    help: 'Offers by outcome',
+    labelNames: ['outcome'],
+    registers,
+  }),
+  waitingOrders: new Gauge({ name: 'dispatch_waiting_orders', help: 'READY without a rider', registers }),
+  oldestWaitSeconds: new Gauge({
+    name: 'dispatch_oldest_wait_seconds',
+    help: 'Age of the longest-waiting READY order. Alert on this one first.',
+    registers,
+  }),
+  ridersOnline: new Gauge({ name: 'riders_online', help: 'Riders heard from recently', registers }),
+  openStreams: new Gauge({ name: 'tracking_open_streams', help: 'Customers watching right now', registers }),
+};
