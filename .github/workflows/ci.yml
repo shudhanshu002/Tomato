@@ -47,3 +47,18 @@ jobs:
           trap 'docker stop tomato-smoke' EXIT
           curl -fsS --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/readyz
           node scripts/smoke.ts http://127.0.0.1:3000
+      - name: Exercise the direct API runtime without a gateway
+        env:
+          DATABASE_URL: postgres://tomato:tomato@127.0.0.1:5432/tomato_direct
+          REDIS_URL: redis://127.0.0.1:6379/11
+          EVAL_ENABLED: "true"
+          PAYMENT_WEBHOOK_SECRET: whsec_aiopen_r2_test
+        run: |
+          set -eu
+          docker build --target direct -t tomato-direct .
+          docker exec ${{ job.services.postgres.id }} createdb -U tomato tomato_direct
+          export JWT_SECRET="$(openssl rand -hex 32)"
+          docker run -d --name tomato-direct --network host -e DATABASE_URL -e REDIS_URL -e JWT_SECRET -e EVAL_ENABLED -e PAYMENT_WEBHOOK_SECRET tomato-direct
+          trap 'docker stop tomato-direct' EXIT
+          curl -fsS --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/readyz
+          node scripts/smoke.ts http://127.0.0.1:3000

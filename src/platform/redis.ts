@@ -2,13 +2,13 @@ import { Redis } from 'ioredis';
 
 export type { Redis };
 
-export function createRedis(url: string): Redis {
+export function createRedis(url: string, commandTimeout: number): Redis {
   // While Redis is away, fail at once instead of queueing. Orders do not need it, and must not wait for it.
   return new Redis(url, {
     enableOfflineQueue: false,
     enableAutoPipelining: true,
     maxRetriesPerRequest: 0,
-    commandTimeout: 1_000,
+    commandTimeout,
   });
 }
 

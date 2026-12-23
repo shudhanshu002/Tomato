@@ -34,7 +34,7 @@ export async function createApp(config: Config) {
   const ctx: Ctx = {
     config,
     db: createDb(config.DATABASE_URL, config.DATABASE_POOL),
-    redis: createRedis(config.REDIS_URL),
+    redis: createRedis(config.REDIS_URL, config.REDIS_COMMAND_TIMEOUT_MS),
     log: app.log,
   };
   // Without a listener, a dropped idle connection would crash the process.

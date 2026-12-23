@@ -24,6 +24,7 @@ const schema = z.object({
   DATABASE_URL: z.string().min(1),
   DATABASE_POOL: z.coerce.number().int().positive().default(20),
   REDIS_URL: z.string().min(1),
+  REDIS_COMMAND_TIMEOUT_MS: z.coerce.number().int().min(1).max(5000).default(1000),
 
   JWT_SECRET: z.string().refine((s) => s.trim().length >= 32, 'must be at least 32 characters'),
   PAYMENT_WEBHOOK_SECRET: z.string().refine((s) => s.trim().length > 0, 'must not be blank'),

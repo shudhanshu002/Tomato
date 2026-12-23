@@ -30,6 +30,8 @@ test.each([
   ['ADMIN_PASSWORD', 'change-this-password'],
   ['PORT', '65536'],
   ['PORT', '0'],
+  ['REDIS_COMMAND_TIMEOUT_MS', '0'],
+  ['REDIS_COMMAND_TIMEOUT_MS', '5001'],
   ['OFFER_TTL_MS', '0'],
   ['DISPATCH_RETRY_MS', '-1'],
   ['OFFLINE_AFTER_MS', '0'],

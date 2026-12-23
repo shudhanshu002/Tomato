@@ -129,8 +129,8 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
           return 'closed';
         }
 
-        const { rows } = await c.query<{ id: string; rider_id: string; expires_at: Date; expired: boolean }>(
-          `SELECT id, rider_id, expires_at, expires_at <= clock_timestamp() AS expired
+        const { rows } = await c.query<{ id: string; expires_at: Date; expired: boolean }>(
+          `SELECT id, expires_at, expires_at <= clock_timestamp() AS expired
            FROM offers WHERE order_id = $1 AND status = 'PENDING' FOR UPDATE`,
           [order.id],
         );
@@ -143,9 +143,15 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
           return 'waiting';
         }
         if (open) {
-          await c.query(`UPDATE offers SET status = 'EXPIRED' WHERE id = $1`, [open.id]);
-          await c.query('UPDATE riders SET reserved = reserved - 1 WHERE id = $1', [open.rider_id]);
-          await runAgain(c, order.id, 0);
+          await c.query(
+            `WITH expired AS (
+               UPDATE offers SET status = 'EXPIRED' WHERE id = $1 RETURNING rider_id
+             ), released AS (
+               UPDATE riders SET reserved = reserved - 1 FROM expired WHERE id = expired.rider_id
+             )
+             UPDATE dispatch_jobs SET run_at = clock_timestamp(), attempts = attempts + 1 WHERE order_id = $2`,
+            [open.id, order.id],
+          );
           return 'expired';
         }
 
@@ -159,15 +165,15 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
           await runAgain(c, order.id, delay);
           return 'no_rider';
         }
-        const reserved = await c.query(
-          'UPDATE riders SET reserved = reserved + 1 WHERE id = $1 AND active + reserved < capacity',
-          [rider.id],
-        );
-        if (!reserved.rowCount) throw new LostRace();
+        // The guarded UPDATE serializes the last available slot. If a competitor
+        // wins, INSERT and rescheduling both see zero rows and we retry the job.
         const made = await c.query<{ first: boolean }>(
-          `WITH made AS (
+          `WITH reserved AS (
+             UPDATE riders SET reserved = reserved + 1
+             WHERE id = $3 AND active + reserved < capacity RETURNING id
+           ), made AS (
              INSERT INTO offers(id, order_id, rider_id, distance_m, batched, expires_at)
-             VALUES ($1,$2,$3,$4,$5, clock_timestamp() + $6 * interval '1 ms')
+             SELECT $1, $2, id, $4, $5, clock_timestamp() + $6 * interval '1 ms' FROM reserved
              RETURNING expires_at
            )
            UPDATE dispatch_jobs SET run_at = made.expires_at, attempts = attempts + 1
@@ -175,6 +181,7 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
            RETURNING NOT EXISTS (SELECT 1 FROM offers WHERE order_id = $2) AS first`,
           [newId('off'), order.id, rider.id, Math.round(rider.distance), rider.batched, config.OFFER_TTL_MS],
         );
+        if (!made.rowCount) throw new LostRace();
         if (made.rows[0]?.first && order.ready_at)
           firstOfferAfterS = (Date.now() - order.ready_at.getTime()) / 1000;
         return 'offered';

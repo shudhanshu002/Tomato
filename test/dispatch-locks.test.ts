@@ -92,7 +92,7 @@ test('two workers competing for the last slot cannot both reserve it', async () 
   const lock = await block('riders', nearest.id);
   const attempts = Promise.allSettled([t.dispatch.step(), t.dispatch.step()]);
   try {
-    await lock.waiting('UPDATE riders SET reserved = reserved + 1', 2);
+    await lock.waiting('WITH reserved AS (', 2);
   } finally {
     await lock.release();
   }
@@ -174,7 +174,7 @@ test('a killed worker releases its claim and another worker recovers the job', a
   });
   const exited = once(child, 'exit');
   try {
-    await lock.waiting('UPDATE riders SET reserved = reserved + 1', 1);
+    await lock.waiting('WITH reserved AS (', 1);
     expect(await t.dispatch.step()).toBe('idle');
   } finally {
     if (child.exitCode === null) child.kill('SIGKILL');
