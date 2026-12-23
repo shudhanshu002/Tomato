@@ -3,7 +3,7 @@ import type { Ctx } from '../../platform/context.ts';
 import { tx } from '../../platform/db.ts';
 import { AppError, conflict, notFound } from '../../platform/errors.ts';
 import type { Events } from '../../platform/events.ts';
-import { toPaise, toRupees } from '../../platform/schemas.ts';
+import { toRupees } from '../../platform/schemas.ts';
 import { lockOrder, promiseMinutes, record } from '../orders/service.ts';
 
 export interface PaymentEvent {
@@ -29,7 +29,8 @@ export function createPayments({ db }: Ctx, events: Events) {
         if (rows[0].body_hash === hash) return { duplicate: true };
         throw conflict('EVENT_ID_REUSED', 'This event id was already received with different content');
       }
-      if (toPaise(amount) !== order.total_paise) {
+      // Compare against the exact total exposed by the API. Rounding the payment can hide a mismatch.
+      if (amount !== toRupees(order.total_paise)) {
         throw new AppError(422, 'AMOUNT_MISMATCH', 'The amount does not match the order total', {
           expected: toRupees(order.total_paise),
           received: amount,

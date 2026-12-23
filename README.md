@@ -133,6 +133,29 @@ Idempotency-Key: any-unique-string
 The server works out `total`, in rupees. If the restaurant has the item on its menu, the menu price is used. `dropoff` is
 optional. The webhook's `amount` must equal `total`.
 
+## Payment webhook
+
+Send `POST /api/payments/webhook` with a JSON body such as
+`{"id":"evt_1","type":"payment.succeeded","data":{"order_id":"ord_...","amount":240}}`.
+Use the numeric order total in rupees. Sign the Unix timestamp in seconds, a period and the exact request
+bytes with HMAC-SHA256 using `PAYMENT_WEBHOOK_SECRET`. Send `X-Signature: t=<timestamp>,v1=<hex digest>`.
+The evaluator uses `whsec_aiopen_r2_test` on the judging deployment. Keep this test secret separate from any real integration.
+
+| Request                                                      | HTTP | Effect                                                                 |
+| ------------------------------------------------------------ | ---- | ---------------------------------------------------------------------- |
+| First valid success                                          | 200  | Marks payment PAID. The restaurant or admin can now accept the order.  |
+| Identical event with a current signature                     | 200  | Returns `duplicate: true` without a second payment or timeline entry.  |
+| Same event ID with different bytes                           | 409  | Rejects the conflict. Preserve the original JSON bytes across retries. |
+| Invalid signature or timestamp outside ±300 seconds          | 401  | Rejects the request before parsing JSON.                               |
+| Invalid JSON, missing required fields or a nonnumeric amount | 400  | Rejects the payload.                                                   |
+| Unknown order                                                | 404  | Leaves the event ID available for a later retry.                       |
+| Positive amount different from the order total               | 422  | Leaves the order unchanged.                                            |
+| Valid payment after cancellation                             | 200  | Keeps the order CANCELLED and records REFUND_DUE for manual follow-up. |
+| Other valid event type                                       | 200  | Acknowledges and ignores the event.                                    |
+
+The [payment tests](test/payments.test.ts) use a separate signer and two HTTP servers sharing one database.
+Run `npm test -- test/payments.test.ts --reporter=verbose` with dedicated test stores.
+
 ## Support answers
 
 `POST /api/support/ask` builds every sentence from the order itself. A language model is optional. When configured

@@ -5,9 +5,14 @@ import type { App } from '../../platform/http.ts';
 import type { Payments } from './service.ts';
 import { verify } from './signature.ts';
 
-const envelope = z.object({ id: z.string().min(1).max(200), type: z.string() });
+// Preserve opaque IDs exactly, but reject blank strings and PostgreSQL-incompatible NULs.
+const field = z
+  .string()
+  .min(1)
+  .refine((value) => value.trim().length > 0 && !value.includes('\0'));
+const envelope = z.object({ id: field.max(200), type: field });
 const succeeded = envelope.extend({
-  data: z.object({ order_id: z.string().min(1).max(100), amount: z.number().positive().max(1e7) }),
+  data: z.object({ order_id: field.max(100), amount: z.number().positive().max(1e7) }),
 });
 
 export function paymentRoutes(parent: App, payments: Payments, config: Config) {
@@ -27,7 +32,9 @@ export function paymentRoutes(parent: App, payments: Payments, config: Config) {
           description:
             'Header `X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>`. ' +
             'Body `{"id", "type": "payment.succeeded", "data": {"order_id", "amount"}}`. ' +
-            'Repeating an event returns 200 with `duplicate: true` and changes nothing.',
+            'The timestamp must be within 300 seconds and the numeric amount must equal the order total in rupees. ' +
+            'An identical retry returns 200 with `duplicate: true`. Reusing the ID with different bytes returns 409. ' +
+            'Payment unlocks restaurant acceptance and leaves the order PLACED. Late payments on cancelled orders are marked REFUND_DUE.',
           headers: z.object({ 'x-signature': z.string() }),
           body: succeeded,
           response: { 200: z.object({ received: z.boolean(), duplicate: z.boolean() }) },

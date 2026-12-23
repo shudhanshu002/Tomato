@@ -17,11 +17,15 @@ export function verify(
   body: Buffer,
   nowMs = Date.now(),
 ): Verdict {
-  const parts = (header ?? '').split(',').map((p) => p.trim().split('='));
-  const t = parts.find(([k]) => k === 't')?.[1] ?? '';
-  const given = parts.filter(([k]) => k === 'v1').map(([, v]) => v ?? '');
-  if (!/^\d{1,12}$/.test(t) || !given.length || !given.every((v) => /^[0-9a-f]{64}$/i.test(v)))
-    return 'malformed';
+  let t: string | undefined;
+  const given: string[] = [];
+  for (const part of (header ?? '').split(',')) {
+    const field = part.trim();
+    if (/^t=\d{1,12}$/.test(field) && t === undefined) t = field.slice(2);
+    else if (/^v1=[0-9a-fA-F]{64}$/.test(field)) given.push(field.slice(3));
+    else return 'malformed';
+  }
+  if (!t || !given.length) return 'malformed';
 
   const expected = hmac(secret, t, body);
   // More than one v1 is how providers roll a secret: either may match.
