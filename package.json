@@ -16,7 +16,9 @@
     "format": "biome check --write .",
     "test": "vitest run",
     "simulate": "node --env-file-if-exists=.env scripts/simulate.ts",
-    "smoke": "node --env-file-if-exists=.env scripts/smoke.ts"
+    "smoke": "node --env-file-if-exists=.env scripts/smoke.ts",
+    "pay": "node --env-file-if-exists=.env scripts/pay.ts",
+    "verify": "node --env-file-if-exists=.env scripts/verify.ts"
   },
   "dependencies": {
     "@fastify/cors": "^11.4.3",
