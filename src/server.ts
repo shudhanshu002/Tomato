@@ -2,9 +2,11 @@ import { createApp } from './app.ts';
 import { loadConfig } from './config.ts';
 
 const config = loadConfig();
-const { app } = await createApp(config);
+const { app, worker } = await createApp(config);
 
+// A worker-only process still listens, so the host can check its health and read its metrics.
 await app.listen({ host: config.HOST, port: config.PORT });
+if (config.ROLE !== 'api') worker.start();
 
 let stopping = false;
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {

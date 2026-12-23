@@ -8,7 +8,7 @@ import { AppError } from './errors.ts';
  */
 const LIMITS = {
   api: { max: 500, seconds: 10 },
-  ping: { max: 20, seconds: 5 },
+  ping: { max: 100, seconds: 5 }, // 20 times the normal rate, so sped-up simulations still work
   support: { max: 30, seconds: 60 },
   login: { max: 10, seconds: 60 },
   register: { max: 60, seconds: 60 },

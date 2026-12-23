@@ -1,0 +1,342 @@
+import type { Ctx } from '../../platform/context.ts';
+import { type Tx, tx } from '../../platform/db.ts';
+import { conflict, notFound } from '../../platform/errors.ts';
+import type { Events } from '../../platform/events.ts';
+import { newId } from '../../platform/ids.ts';
+import { metrics } from '../../platform/metrics.ts';
+import type { Locations } from '../locations/service.ts';
+import { dropoff, lockOrder, type Order, pickup, record } from '../orders/service.ts';
+import { enqueue, releaseActiveSlot } from './queue.ts';
+
+/*
+ * Locks are always taken in this order: job, order, offer, then ONE rider.
+ *
+ * - Nobody locks a job while holding an order. Anything that needs to nudge a job does it after commit.
+ * - Nobody holds two riders in one transaction. That is why expiring an offer and making the next
+ *   one are two separate steps.
+ *
+ * Break either rule and two workers can end up waiting for each other.
+ */
+
+export type StepResult = 'idle' | 'closed' | 'waiting' | 'expired' | 'offered' | 'no_rider' | 'lost_race';
+
+/** The rider we picked was filled by another worker first. */
+class LostRace extends Error {}
+
+interface Candidate {
+  id: string;
+  distance: number;
+  tries: number;
+  batched: boolean;
+}
+
+/** How far out of the way a second drop may be, and how much further away a rider already waiting there may be. */
+const BATCH_DETOUR_M = 1500;
+const BATCH_HEAD_START_M = 500;
+const SURGE_RADIUS = 1.6;
+
+export function createDispatch({ db, config, log }: Ctx, locations: Locations, events: Events) {
+  let surge = false;
+
+  const runAgain = (c: Tx, orderId: string, ms: number) =>
+    c.query(
+      `UPDATE dispatch_jobs SET run_at = clock_timestamp() + $2 * interval '1 ms', attempts = attempts + 1
+       WHERE order_id = $1`,
+      [orderId, ms],
+    );
+
+  async function claim(c: Tx) {
+    const { rows } = await c.query<{ order_id: string; attempts: number }>(
+      surge
+        ? // Not enough riders for everyone: whoever has waited longest goes first.
+          `SELECT j.order_id, j.attempts FROM dispatch_jobs j JOIN orders o ON o.id = j.order_id
+           WHERE j.run_at <= clock_timestamp() ORDER BY o.ready_at LIMIT 1 FOR UPDATE OF j SKIP LOCKED`
+        : `SELECT order_id, attempts FROM dispatch_jobs
+           WHERE run_at <= clock_timestamp() ORDER BY run_at LIMIT 1 FOR UPDATE SKIP LOCKED`,
+    );
+    return rows[0];
+  }
+
+  /** Nearest rider with room. Riders not asked yet come before riders who let this order go by. */
+  async function pick(c: Tx, order: Order): Promise<Candidate | undefined> {
+    const radius = config.DISPATCH_RADIUS_M * (surge ? SURGE_RADIUS : 1);
+    const near = await locations.nearest(pickup(order), radius);
+    if (!near.length) return undefined;
+    const to = dropoff(order);
+    const { rows } = await c.query<Candidate>(
+      `SELECT r.id, n.distance, past.tries, same.run IS NOT NULL AS batched
+       FROM unnest($1::text[], $2::float8[]) AS n(id, distance)
+       JOIN riders r ON r.id = n.id
+       CROSS JOIN LATERAL (
+         SELECT count(*) AS tries, max(created_at) AS last, bool_or(status = 'DECLINED') AS declined
+         FROM offers WHERE order_id = $3 AND rider_id = r.id) past
+       LEFT JOIN LATERAL (
+         SELECT true AS run FROM orders o
+         WHERE $4 AND o.rider_id = r.id AND o.status = 'READY' AND o.restaurant_id = $5
+           AND sqrt(((o.dropoff_lat - $6) * 111320) ^ 2
+                  + ((o.dropoff_lng - $7) * 111320 * cos(radians($6))) ^ 2) < $8
+         LIMIT 1) same ON true
+       WHERE r.active + r.reserved < r.capacity
+         AND (past.last IS NULL OR past.last < clock_timestamp()
+              - CASE WHEN past.declined THEN interval '5 minutes' ELSE $9 * interval '1 ms' END)
+       ORDER BY past.tries, n.distance - CASE WHEN same.run THEN $10 ELSE 0 END
+       LIMIT 1`,
+      [
+        near.map((n) => n.id),
+        near.map((n) => n.distance),
+        order.id,
+        config.BATCHING_ENABLED,
+        order.restaurant_id,
+        to.lat,
+        to.lng,
+        BATCH_DETOUR_M,
+        config.OFFER_TTL_MS + config.REOFFER_AFTER_MS,
+        BATCH_HEAD_START_M,
+      ],
+    );
+    return rows[0];
+  }
+
+  /** Moves one order one step closer to a rider. Any number of workers can call this at the same time. */
+  async function step(): Promise<StepResult> {
+    let firstOfferAfterS: number | undefined;
+    let result: StepResult;
+    try {
+      result = await tx(db, async (c): Promise<StepResult> => {
+        firstOfferAfterS = undefined;
+        const job = await claim(c);
+        if (!job) return 'idle';
+        const order = await lockOrder(c, job.order_id);
+        if (order?.status !== 'READY' || order.rider_id) {
+          await c.query('DELETE FROM dispatch_jobs WHERE order_id = $1', [job.order_id]);
+          return 'closed';
+        }
+
+        const { rows } = await c.query<{ id: string; rider_id: string; expires_at: Date; expired: boolean }>(
+          `SELECT id, rider_id, expires_at, expires_at <= clock_timestamp() AS expired
+           FROM offers WHERE order_id = $1 AND status = 'PENDING' FOR UPDATE`,
+          [order.id],
+        );
+        const open = rows[0];
+        if (open && !open.expired) {
+          await c.query('UPDATE dispatch_jobs SET run_at = $2 WHERE order_id = $1', [
+            order.id,
+            open.expires_at,
+          ]);
+          return 'waiting';
+        }
+        if (open) {
+          await c.query(`UPDATE offers SET status = 'EXPIRED' WHERE id = $1`, [open.id]);
+          await c.query('UPDATE riders SET reserved = reserved - 1 WHERE id = $1', [open.rider_id]);
+          await runAgain(c, order.id, 0);
+          return 'expired';
+        }
+
+        const rider = await pick(c, order);
+        if (!rider) {
+          // A freed slot wakes waiting orders anyway. This is for riders who come online or ride into range.
+          await runAgain(c, order.id, Math.min(config.DISPATCH_RETRY_MS * (1 + job.attempts / 10), 3_000));
+          return 'no_rider';
+        }
+        const reserved = await c.query(
+          'UPDATE riders SET reserved = reserved + 1 WHERE id = $1 AND active + reserved < capacity',
+          [rider.id],
+        );
+        if (!reserved.rowCount) throw new LostRace();
+        const made = await c.query<{ first: boolean }>(
+          `INSERT INTO offers(id, order_id, rider_id, distance_m, batched, expires_at)
+           VALUES ($1,$2,$3,$4,$5, clock_timestamp() + $6 * interval '1 ms')
+           RETURNING NOT EXISTS (SELECT 1 FROM offers WHERE order_id = $2) AS first`,
+          [newId('off'), order.id, rider.id, Math.round(rider.distance), rider.batched, config.OFFER_TTL_MS],
+        );
+        await runAgain(c, order.id, config.OFFER_TTL_MS);
+        if (made.rows[0]?.first && order.ready_at)
+          firstOfferAfterS = (Date.now() - order.ready_at.getTime()) / 1000;
+        return 'offered';
+      });
+    } catch (err) {
+      if (err instanceof LostRace) return 'lost_race';
+      throw err;
+    }
+    if (result === 'offered' || result === 'expired') metrics.offers.inc({ outcome: result });
+    if (firstOfferAfterS !== undefined) metrics.firstOfferSeconds.observe(Math.max(0, firstOfferAfterS));
+    return result;
+  }
+
+  async function offerOf(c: Tx, riderId: string, offerId: string) {
+    const { rows } = await c.query<{ order_id: string }>(
+      'SELECT order_id FROM offers WHERE id = $1 AND rider_id = $2',
+      [offerId, riderId],
+    );
+    if (!rows[0]) throw notFound('Offer');
+    const order = await lockOrder(c, rows[0].order_id);
+    if (!order) throw notFound('Offer');
+    return order;
+  }
+
+  async function accept(riderId: string, offerId: string): Promise<{ order: Order; first: boolean }> {
+    const result = await tx(db, async (c) => {
+      const order = await offerOf(c, riderId, offerId);
+      // clock_timestamp(), not now(). now() stops at BEGIN, so an accept that sat waiting for a lock
+      // would look earlier than it is and slip in after the deadline.
+      const won = await c.query(
+        `UPDATE offers SET status = 'ACCEPTED'
+         WHERE id = $1 AND status = 'PENDING' AND expires_at > clock_timestamp()`,
+        [offerId],
+      );
+      if (!won.rowCount) {
+        const { rows } = await c.query<{ status: string }>('SELECT status FROM offers WHERE id = $1', [
+          offerId,
+        ]);
+        // The app retried after a lost reply. It already has the order, so say yes again.
+        if (rows[0]?.status === 'ACCEPTED' && order.rider_id === riderId) return { order, first: false };
+        if (rows[0]?.status === 'WITHDRAWN') throw conflict('OFFER_WITHDRAWN', 'The order was cancelled');
+        throw conflict('OFFER_EXPIRED', 'This offer is no longer open');
+      }
+      await c.query('UPDATE orders SET rider_id = $2, assigned_at = clock_timestamp() WHERE id = $1', [
+        order.id,
+        riderId,
+      ]);
+      await c.query('UPDATE riders SET reserved = reserved - 1, active = active + 1 WHERE id = $1', [
+        riderId,
+      ]);
+      await record(c, order.id, 'ASSIGNED', riderId);
+      return { order, first: true };
+    });
+    if (result.first) {
+      metrics.offers.inc({ outcome: 'accepted' });
+      events.orderChanged(result.order.id);
+    }
+    return result;
+  }
+
+  async function decline(riderId: string, offerId: string): Promise<void> {
+    const orderId = await tx(db, async (c) => {
+      const order = await offerOf(c, riderId, offerId);
+      const done = await c.query(
+        `UPDATE offers SET status = 'DECLINED' WHERE id = $1 AND status = 'PENDING'`,
+        [offerId],
+      );
+      if (!done.rowCount) throw conflict('OFFER_EXPIRED', 'This offer is no longer open');
+      await c.query('UPDATE riders SET reserved = reserved - 1 WHERE id = $1', [riderId]);
+      return order.id;
+    });
+    metrics.offers.inc({ outcome: 'declined' });
+    await db.query('UPDATE dispatch_jobs SET run_at = clock_timestamp() WHERE order_id = $1', [orderId]);
+    events.dispatchNeeded();
+  }
+
+  async function openOffers(riderId: string) {
+    const { rows } = await db.query<{
+      offer_id: string;
+      order_id: string;
+      distance_m: number;
+      batched: boolean;
+      expires_at: Date;
+      pickup_lat: number;
+      pickup_lng: number;
+      dropoff_lat: number;
+      dropoff_lng: number;
+    }>(
+      `SELECT f.id AS offer_id, f.order_id, f.distance_m, f.batched, f.expires_at,
+              o.pickup_lat, o.pickup_lng, o.dropoff_lat, o.dropoff_lng
+       FROM offers f JOIN orders o ON o.id = f.order_id
+       WHERE f.rider_id = $1 AND f.status = 'PENDING' AND f.expires_at > clock_timestamp()
+       ORDER BY f.created_at`,
+      [riderId],
+    );
+    return rows;
+  }
+
+  /** A slot opened up: let the orders that have waited longest try again now. */
+  async function wakeWaiting() {
+    await db.query(
+      `UPDATE dispatch_jobs SET run_at = clock_timestamp() WHERE order_id IN (
+         SELECT j.order_id FROM dispatch_jobs j JOIN orders o ON o.id = j.order_id
+         WHERE j.run_at > clock_timestamp()
+           AND NOT EXISTS (SELECT 1 FROM offers f WHERE f.order_id = j.order_id AND f.status = 'PENDING')
+         ORDER BY o.ready_at LIMIT 5 FOR UPDATE OF j SKIP LOCKED)`,
+    );
+    events.dispatchNeeded();
+  }
+  events.local.on('slot', () => {
+    wakeWaiting().catch((err) => log.warn({ err }, 'could not wake waiting orders'));
+  });
+
+  async function unassign(orderId: string, riderId: string) {
+    const released = await tx(db, async (c) => {
+      const order = await lockOrder(c, orderId);
+      if (order?.status !== 'READY' || order.rider_id !== riderId) return false;
+      await c.query('UPDATE orders SET rider_id = NULL, assigned_at = NULL WHERE id = $1', [orderId]);
+      await c.query(`UPDATE offers SET status = 'RELEASED' WHERE order_id = $1 AND status = 'ACCEPTED'`, [
+        orderId,
+      ]);
+      await releaseActiveSlot(c, riderId);
+      await record(c, orderId, 'UNASSIGNED', riderId);
+      await enqueue(c, orderId);
+      return true;
+    });
+    if (!released) return;
+    log.warn(
+      { order_id: orderId, rider_id: riderId },
+      'rider went silent before pickup, looking for another',
+    );
+    events.orderChanged(orderId);
+    events.dispatchNeeded();
+  }
+
+  // When each rider with uncollected food was first found silent. Kept here rather than read from
+  // Redis so that a wiped Redis does not look like every rider vanishing at once.
+  const silentSince = new Map<string, number>();
+
+  async function releaseSilentRiders() {
+    await locations.sweep();
+    const { rows } = await db.query<{ id: string; rider_id: string }>(
+      `SELECT id, rider_id FROM orders WHERE status = 'READY' AND rider_id IS NOT NULL`,
+    );
+    const online = new Set(await locations.online());
+    const watched = new Set(rows.map((r) => r.rider_id));
+    for (const id of silentSince.keys()) if (online.has(id) || !watched.has(id)) silentSince.delete(id);
+    const grace = config.UNASSIGN_AFTER_MS - config.OFFLINE_AFTER_MS;
+    for (const { id, rider_id } of rows) {
+      if (online.has(rider_id)) continue;
+      const since = silentSince.get(rider_id) ?? Date.now();
+      silentSince.set(rider_id, since);
+      if (Date.now() - since >= grace) await unassign(id, rider_id);
+    }
+  }
+
+  async function load() {
+    const online = await locations.online();
+    const { rows } = await db.query<{ waiting: number; oldest_s: number; free: number; open_offers: number }>(
+      `SELECT (SELECT count(*) FROM orders WHERE status = 'READY' AND rider_id IS NULL) AS waiting,
+              (SELECT coalesce(extract(epoch FROM now() - min(ready_at)), 0)::float8
+                 FROM orders WHERE status = 'READY' AND rider_id IS NULL) AS oldest_s,
+              (SELECT count(*) FROM offers WHERE status = 'PENDING') AS open_offers,
+              (SELECT count(*) FROM riders WHERE id = ANY($1) AND active + reserved < capacity) AS free`,
+      [online],
+    );
+    const now = rows[0]!;
+    // Orders with an open offer already have a rider in mind, so they are not competing for one.
+    const looking = Math.max(0, now.waiting - now.open_offers);
+    return {
+      ...now,
+      online: online.length,
+      surge: config.SURGE_ENABLED && looking >= 5 && looking > now.free,
+    };
+  }
+
+  async function updateSurge() {
+    const now = await load();
+    if (now.surge !== surge)
+      log.info({ surge: now.surge, waiting: now.waiting, free: now.free }, 'surge changed');
+    surge = now.surge;
+    metrics.waitingOrders.set(now.waiting);
+    metrics.oldestWaitSeconds.set(Math.max(0, now.oldest_s));
+    metrics.ridersOnline.set(now.online);
+  }
+
+  return { step, accept, decline, openOffers, wakeWaiting, releaseSilentRiders, updateSurge, load };
+}
+
+export type Dispatch = ReturnType<typeof createDispatch>;

@@ -1,7 +1,12 @@
 import type { Config } from './config.ts';
+import { dispatchRoutes } from './modules/dispatch/routes.ts';
+import { createDispatch } from './modules/dispatch/service.ts';
+import { createWorker } from './modules/dispatch/worker.ts';
 import { identityRoutes } from './modules/identity/routes.ts';
 import { createIdentity } from './modules/identity/service.ts';
 import { createTokens } from './modules/identity/tokens.ts';
+import { locationRoutes } from './modules/locations/routes.ts';
+import { createLocations } from './modules/locations/service.ts';
 import { orderRoutes } from './modules/orders/routes.ts';
 import { createOrders } from './modules/orders/service.ts';
 import { paymentRoutes } from './modules/payments/routes.ts';
@@ -41,9 +46,12 @@ export async function createApp(config: Config) {
   const limiter = createRateLimiter(ctx);
   const guard = createGuard(tokens, limiter);
   const events = createEvents(ctx);
-  const identity = createIdentity(ctx, tokens);
+  const locations = createLocations(ctx);
+  const identity = createIdentity(ctx, tokens, locations);
   const orders = createOrders(ctx, events);
   const payments = createPayments(ctx, events);
+  const dispatch = createDispatch(ctx, locations, events);
+  const worker = createWorker(ctx, dispatch, events);
 
   app.get('/healthz', { schema: { hide: true } }, async () => ({ ok: true }));
   app.get('/readyz', { schema: { hide: true } }, async (_req, reply) => {
@@ -65,11 +73,14 @@ export async function createApp(config: Config) {
   identityRoutes(app, identity, tokens, limiter, config);
   orderRoutes(app, orders, guard, async () => ({ eta_seconds: null, eta_at: null, rider_location: null }));
   paymentRoutes(app, payments, config);
+  locationRoutes(app, locations, guard);
+  dispatchRoutes(app, dispatch, orders, guard);
 
   app.addHook('onClose', async () => {
+    await worker.stop();
     await ctx.db.end();
     ctx.redis.disconnect();
   });
 
-  return { app, ctx, identity, orders, tokens };
+  return { app, ctx, identity, orders, locations, dispatch, worker, tokens };
 }

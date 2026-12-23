@@ -4,6 +4,7 @@ import { AppError, conflict } from '../../platform/errors.ts';
 import { offset } from '../../platform/geo.ts';
 import { newId } from '../../platform/ids.ts';
 import type { Point } from '../../platform/schemas.ts';
+import type { Locations } from '../locations/service.ts';
 import { hashPassword, verifyPassword } from './password.ts';
 import type { Role, Tokens, User } from './tokens.ts';
 
@@ -26,7 +27,7 @@ export interface ActorRequest {
   rider_capacity: number;
 }
 
-export function createIdentity({ db }: Ctx, tokens: Tokens) {
+export function createIdentity({ db, config }: Ctx, tokens: Tokens, locations: Locations) {
   async function createAccount(input: NewAccount): Promise<User> {
     const id = newId(PREFIX[input.role]);
     const hash = await hashPassword(input.password);
@@ -106,6 +107,9 @@ export function createIdentity({ db }: Ctx, tokens: Tokens) {
       );
       return { riders, restaurants, customers };
     });
+    if (config.EVAL_RIDERS_START_ONLINE) {
+      await Promise.all(made.riders.map((id) => locations.ping(id, req.near)));
+    }
     const withTokens = (ids: string[], role: Role) =>
       Promise.all(ids.map(async (id) => ({ id, token: await tokens.signUser({ id, role }, '24h') })));
     const [riders, restaurants, customers] = await Promise.all([
