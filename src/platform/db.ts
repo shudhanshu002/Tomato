@@ -27,7 +27,8 @@ export async function tx<T>(db: Db, work: (c: Tx) => Promise<T>, attempts = 3): 
     // While checked out, the pool no longer handles errors on this client.
     // PostgreSQL can disconnect between statements, e.g. during an idle timeout.
     const disconnected = (err: Error) => {
-      broken = err;
+      // The driver may follow the server's error with a generic socket error.
+      broken ??= err;
     };
     c.on('error', disconnected);
     try {
