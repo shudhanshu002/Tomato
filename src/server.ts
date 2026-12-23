@@ -1,8 +1,11 @@
 import { createApp } from './app.ts';
+import { bootstrap } from './bootstrap.ts';
 import { loadConfig } from './config.ts';
 
 const config = loadConfig();
-const { app, worker } = await createApp(config);
+const service = await createApp(config);
+const { app, worker } = service;
+if (process.argv.includes('--migrate')) await bootstrap(service);
 
 // A worker-only process still listens, so the host can check its health and read its metrics.
 await app.listen({ host: config.HOST, port: config.PORT });

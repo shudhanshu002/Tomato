@@ -13,5 +13,5 @@ COPY web ./web
 
 USER node
 EXPOSE 3000
-# node is process 1 here, so it receives SIGTERM and can finish what it is doing.
-CMD ["node", "src/server.ts"]
+# Free hosts may have no pre-deploy step. Run pending migrations before listening.
+CMD ["node", "src/server.ts", "--migrate"]

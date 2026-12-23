@@ -1,7 +1,6 @@
 services:
   app:
     build: .
-    command: ["sh", "-c", "node scripts/migrate.ts && exec node src/server.ts"]
     ports: ["127.0.0.1:${TOMATO_PORT:-3000}:3000"]
     healthcheck:
       test:

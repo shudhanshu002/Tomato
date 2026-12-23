@@ -341,12 +341,17 @@ unreleased slots. Without database access the simulator reports client observati
 
 ## Deploy
 
-The [Render blueprint](render.yaml) provisions paid services in Singapore. It runs the API and worker
-together, applies migrations before deployment and restricts the data stores to private connections.
+[Deploy the judging environment on Render](https://render.com/deploy?repo=https://github.com/shudhanshu002/Tomato)
+
+The [blueprint](render.yaml) selects free plans in Singapore for the web service, PostgreSQL and
+Key Value. The API and dispatch worker share a process. The Docker image runs pending migrations
+before listening. Both stores accept private connections only.
 Docker Compose is for local use. Its published ports bind to loopback and its credentials are public examples.
 
-1. Create a Blueprint from the repository. Supply a private admin email and password and set
-   `PAYMENT_WEBHOOK_SECRET=whsec_aiopen_r2_test` for judging. The blueprint generates JWT and metrics secrets.
+1. Use a free workspace without a payment method and check all three resources show Free before applying.
+   Stop if the workspace has used its free allocation or a charge appears. Automatic deploys are off.
+   The blueprint enables evaluator accounts and sets the public mock payment secret for judging.
+   Render generates the JWT secret, metrics token and password for `ops@tomato.local`. Keep these private.
    Bootstrap creates a missing admin and leaves an existing admin password unchanged.
 2. Use `NODE_ENV=production`. The blueprint assumes one trusted proxy hop. For a directly exposed server,
    keep the default `TRUST_PROXY_HOPS=0`. Set `CORS_ORIGINS` to a comma-separated list for cross-origin clients.
@@ -356,6 +361,15 @@ Docker Compose is for local use. Its published ports bind to loopback and its cr
    These commands create accounts and orders. Verify SSE through the public proxy and publish the working URL.
 5. After judging, disable `EVAL_ENABLED` and replace the public webhook test secret in the same release.
    Keep test accounts and data separate from real customers.
+
+[Render free tier limits](https://render.com/docs/free) affect judging. The service sleeps after
+15 idle minutes, which also pauses the dispatch worker. Open `/readyz` and wait for HTTP 200 before
+timing a run. Free PostgreSQL expires after 30 days, so schedule judging within that window.
+Free Key Value loses data on restart. Riders must resume location pings to become eligible again.
+
+Check burst latency separately on the judging host. In a local Docker stress test limited to
+0.1 CPU and 512 MiB, 500 rapid location updates from 100 riders exceeded the 1.5 s p95 target.
+This is a local resource constraint test. Hosted performance remains unmeasured.
 
 ## Known limits
 

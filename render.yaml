@@ -1,13 +1,12 @@
-# Render blueprint: New > Blueprint, pick this repository, and fill in the three values marked sync: false.
-# Everything sits in one region. Paid plans, because free ones sleep and the first request would wait a minute.
+# Isolated grading deployment. All three resources must stay on the free plan.
 services:
   - type: web
     name: tomato-api
     runtime: docker
     region: singapore
-    plan: 0.5c-512mb
+    plan: free
+    autoDeployTrigger: off
     healthCheckPath: /healthz
-    preDeployCommand: node scripts/migrate.ts
     envVars:
       - key: NODE_ENV
         value: production
@@ -27,23 +26,23 @@ services:
       - key: METRICS_TOKEN
         generateValue: true
       - key: PAYMENT_WEBHOOK_SECRET
-        sync: false # whsec_aiopen_r2_test while the graders are testing
+        value: whsec_aiopen_r2_test # Public test fixture for the evaluator only
       - key: ADMIN_EMAIL
-        sync: false
+        value: ops@tomato.local
       - key: ADMIN_PASSWORD
-        sync: false
+        generateValue: true
       - key: EVAL_ENABLED
         value: "true" # turn off after judging: it hands out accounts to anyone
 
   - type: keyvalue
     name: tomato-redis
     region: singapore
-    plan: 256mb
+    plan: free
     maxmemoryPolicy: noeviction
     ipAllowList: []
 
 databases:
   - name: tomato-db
     region: singapore
-    plan: 0.5c-1g
+    plan: free
     ipAllowList: []
