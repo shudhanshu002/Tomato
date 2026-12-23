@@ -37,6 +37,17 @@ test('concurrent pings stop at 100 while another rider and the offers API remain
   expect(Number(reset.headers['ratelimit-remaining'])).toBe(99);
 });
 
+test('interleaved riders keep independent counts across multiple batches', async () => {
+  const [a, b] = (await t.actors({ riders: 2 })).riders as [Actor, Actor];
+  const replies = await Promise.all(Array.from({ length: 165 }, (_, i) => ping(i % 3 ? a : b)));
+  const first = replies.filter((_, i) => i % 3);
+  const second = replies.filter((_, i) => !(i % 3));
+  expect(first.filter((res) => res.status === 200)).toHaveLength(100);
+  for (const res of first.filter((res) => res.status !== 200)) blocked(res, 100, 5);
+  expect(second.every((res) => res.status === 200)).toBe(true);
+  expect(Number((await ping(b)).headers['ratelimit-remaining'])).toBe(44);
+});
+
 test('two API instances enforce one shared rider quota', async () => {
   const { app } = await createApp(t.config);
   try {
