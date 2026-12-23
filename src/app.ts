@@ -2,8 +2,14 @@ import type { Config } from './config.ts';
 import { identityRoutes } from './modules/identity/routes.ts';
 import { createIdentity } from './modules/identity/service.ts';
 import { createTokens } from './modules/identity/tokens.ts';
+import { orderRoutes } from './modules/orders/routes.ts';
+import { createOrders } from './modules/orders/service.ts';
+import { paymentRoutes } from './modules/payments/routes.ts';
+import { createPayments } from './modules/payments/service.ts';
+import { createGuard } from './platform/auth.ts';
 import type { Ctx } from './platform/context.ts';
 import { createDb } from './platform/db.ts';
+import { createEvents } from './platform/events.ts';
 import { createHttp } from './platform/http.ts';
 import { metrics, registry } from './platform/metrics.ts';
 import { createRateLimiter } from './platform/rate-limit.ts';
@@ -33,7 +39,11 @@ export async function createApp(config: Config) {
 
   const tokens = createTokens(config);
   const limiter = createRateLimiter(ctx);
+  const guard = createGuard(tokens, limiter);
+  const events = createEvents(ctx);
   const identity = createIdentity(ctx, tokens);
+  const orders = createOrders(ctx, events);
+  const payments = createPayments(ctx, events);
 
   app.get('/healthz', { schema: { hide: true } }, async () => ({ ok: true }));
   app.get('/readyz', { schema: { hide: true } }, async (_req, reply) => {
@@ -53,11 +63,13 @@ export async function createApp(config: Config) {
   });
 
   identityRoutes(app, identity, tokens, limiter, config);
+  orderRoutes(app, orders, guard, async () => ({ eta_seconds: null, eta_at: null, rider_location: null }));
+  paymentRoutes(app, payments, config);
 
   app.addHook('onClose', async () => {
     await ctx.db.end();
     ctx.redis.disconnect();
   });
 
-  return { app, ctx, identity, tokens };
+  return { app, ctx, identity, orders, tokens };
 }
