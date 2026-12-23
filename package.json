@@ -14,7 +14,9 @@
     "typecheck": "tsc",
     "lint": "biome check .",
     "format": "biome check --write .",
-    "test": "vitest run"
+    "test": "vitest run",
+    "simulate": "node --env-file-if-exists=.env scripts/simulate.ts",
+    "smoke": "node --env-file-if-exists=.env scripts/smoke.ts"
   },
   "dependencies": {
     "@fastify/cors": "^11.4.3",
@@ -22,6 +24,7 @@
     "@fastify/static": "^11.0.0",
     "@fastify/swagger": "^9.10.0",
     "@fastify/swagger-ui": "^6.1.5",
+    "@fontsource-variable/archivo": "^5.3.1",
     "fastify": "^5.12.10",
     "fastify-type-provider-zod": "^7.0.0",
     "ioredis": "^6.2.0",
