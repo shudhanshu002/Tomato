@@ -34,6 +34,8 @@
 
 .docket {
   position: relative;
+  display: flex; /* a button centres its text unless told otherwise */
+  flex-direction: column;
   flex: none;
   width: 118px;
   height: calc(104px + var(--wait) * 5px);
