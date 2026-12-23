@@ -3,7 +3,7 @@ import type { User } from '../identity/tokens.ts';
 import type { Orders } from '../orders/service.ts';
 import { isFinal, type Status } from '../orders/transitions.ts';
 import type { DelayReason } from './delay.ts';
-import type { ToolName, Tools } from './tools.ts';
+import type { OrderTools, ToolName, Tools } from './tools.ts';
 import { askModel, guessIntent, type Intent } from './understand.ts';
 
 export interface Answer {
@@ -14,40 +14,41 @@ export interface Answer {
   late: boolean | null;
   delay_reason: DelayReason | null;
   tools_used: ToolName[];
-  source: 'model' | 'rules';
+  source: 'model' | 'template';
 }
 
 const minutes = (seconds: number) => {
   const m = Math.max(1, Math.round(seconds / 60));
   return m === 1 ? 'a minute' : `${m} minutes`;
 };
-const distance = (m: number) =>
-  m < 950 ? `${Math.max(50, Math.round(m / 50) * 50)} m` : `${(m / 1000).toFixed(1)} km`;
+const distance = (m: number) => (m < 950 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(1)} km`);
 
 const BECAUSE: Record<DelayReason, string> = {
   PAYMENT_PENDING: 'We are still waiting for the payment to be confirmed.',
-  RESTAURANT_SLOW_TO_ACCEPT: 'The restaurant took longer than usual to accept it.',
+  RESTAURANT_SLOW_TO_ACCEPT: 'The wait for restaurant acceptance exceeded three minutes.',
   KITCHEN_DELAY: 'The kitchen needed more time than planned.',
-  NO_RIDER_AVAILABLE: 'The food is ready, but no rider nearby has been free to collect it.',
-  OFFERS_UNANSWERED: 'We asked nearby riders, and it took more than one try to find someone.',
-  RIDER_SLOW_TO_PICKUP: 'The rider took longer than expected to reach the restaurant.',
+  NO_RIDER_AVAILABLE: 'There was a wait for rider assignment after the food was ready.',
+  OFFERS_UNANSWERED: 'At least one rider offer expired or was declined.',
+  RIDER_SLOW_TO_PICKUP: 'Pickup took longer than expected after assignment.',
   RIDER_OFFLINE: 'We have not heard from the rider for a while.',
-  SLOW_TRIP: 'The ride is taking longer than expected.',
+  SLOW_TRIP: 'The trip exceeded the expected travel time.',
+  UNDETERMINED: 'The timeline does not show a clear cause yet.',
   ON_TIME: '',
 };
 
 type Facts = {
-  order: Awaited<ReturnType<Tools['get_order']>>;
-  tracking: Awaited<ReturnType<Tools['get_tracking']>>;
-  delay: Awaited<ReturnType<Tools['get_delay_reason']>>;
+  timeline: ReturnType<OrderTools['get_order_timeline']>;
+  order: Awaited<ReturnType<OrderTools['get_order']>>;
+  tracking: Awaited<ReturnType<OrderTools['get_tracking']>>;
+  delay: Awaited<ReturnType<OrderTools['get_delay_reason']>>;
 };
 
-function whereIsIt({ order, tracking }: Facts): string {
+function whereIsIt({ order, tracking, timeline }: Facts): string {
   const away = tracking.rider_distance_m === null ? null : distance(tracking.rider_distance_m);
   switch (order.status) {
     case 'PLACED':
       return order.payment_status === 'PENDING'
-        ? 'We have your order, but the payment has not been confirmed yet, so the restaurant has not started.'
+        ? 'We have your order, but the payment has not been confirmed yet.'
         : 'Your order is paid and waiting for the restaurant to accept it.';
     case 'ACCEPTED':
       return 'The restaurant is preparing your order.';
@@ -55,17 +56,23 @@ function whereIsIt({ order, tracking }: Facts): string {
       if (!tracking.rider_assigned) return 'Your food is ready and we are finding a rider for it.';
       return away
         ? `Your food is ready, and your rider is about ${away} from the restaurant.`
-        : 'Your food is ready and a rider is on the way to collect it.';
+        : 'Your food is ready and a rider is assigned. Live location is unavailable.';
     case 'PICKED_UP':
       return away
         ? `Your rider has your food and is about ${away} from you.`
-        : 'Your rider has your food and is on the way.';
-    case 'DELIVERED':
-      return `Your order was delivered ${minutes((Date.now() - Date.parse(order.delivered_at!)) / 1000)} ago.`;
+        : 'Your rider has your food. Live location is unavailable.';
+    case 'DELIVERED': {
+      const at = order.delivered_at ?? timeline.find((e) => e.event === 'DELIVERED')?.at;
+      if (!at) return 'Your order was delivered.';
+      const age = (Date.now() - Date.parse(at)) / 1000;
+      return age < 60
+        ? 'Your order was delivered just now.'
+        : `Your order was delivered ${minutes(age)} ago.`;
+    }
     case 'CANCELLED':
       return order.payment_status === 'REFUND_DUE'
         ? 'This order was cancelled, and your payment is marked for a refund.'
-        : 'This order was cancelled. You were not charged.';
+        : 'This order was cancelled. No payment is confirmed.';
   }
 }
 
@@ -80,7 +87,7 @@ function write(intent: Intent, facts: Facts): string {
   if (order.status !== 'CANCELLED' && order.payment_status === 'PAID') {
     if (delay.late) {
       parts.push(
-        `${over ? 'It arrived' : 'It is running'} about ${minutes(delay.late_by_seconds)} later than we promised. ${BECAUSE[delay.reason]}`,
+        `${over ? 'It arrived' : 'The estimated arrival is'} about ${minutes(delay.late_by_seconds)} later than we promised. ${BECAUSE[delay.reason]}`,
       );
     } else if (intent === 'why_late') {
       parts.push(
@@ -91,7 +98,7 @@ function write(intent: Intent, facts: Facts): string {
   if (intent === 'change' && !over) {
     parts.push(
       order.status === 'PLACED' || order.status === 'ACCEPTED'
-        ? 'You can still cancel it yourself from the order page. If you have paid, the money is refunded.'
+        ? 'You can still cancel it yourself from the order page. If you have paid, the payment will be marked for a refund.'
         : 'It can no longer be cancelled from the app because the food is already cooked. Please contact the restaurant.',
     );
   }
@@ -114,46 +121,51 @@ export function createSupport({ config, log }: Ctx, orders: Orders, tools: Tools
     try {
       const intent = await askModel(config, question);
       if (intent) return { intent, source: 'model' };
-    } catch (err) {
-      log.warn({ err }, 'AI provider unavailable, using rules');
+    } catch {
+      log.warn('AI provider unavailable, using rules');
     }
-    return { intent: guessIntent(question), source: 'rules' };
+    return { intent: guessIntent(question), source: 'template' };
   }
 
   async function ask(user: User, question: string, orderId?: string): Promise<Answer> {
-    const { intent, source } = await understand(question);
-    let id = orderId ?? /\bord_[0-9a-z]{20}\b/.exec(question)?.[0];
-
-    if (!id && intent === 'other') {
+    const pattern = /\bord_[a-z0-9_-]+/gi;
+    const ids = new Set(question.match(pattern)?.map((id) => id.toLowerCase()));
+    if (orderId) ids.add(orderId);
+    if (ids.size > 1) return plain('Please ask about one order at a time.', 'template');
+    let id = ids.values().next().value;
+    const { intent, source } = await understand(question.replace(pattern, '[order]'));
+    if (intent === 'other') {
       return plain(
         'I can tell you where your order is, when it will arrive, and why it is late. Which would you like?',
         source,
       );
     }
     if (!id) {
-      const recent = await orders.list(user, 10, false);
-      const live = recent.filter((o) => !isFinal(o.status));
+      if (user.role === 'admin') return plain('Please specify the order ID.', source);
+      const live = await orders.list(user, 11, true);
       if (live.length > 1) {
-        const lines = live.map((o) => `${o.id} (${o.status})`).join(', ');
-        return plain(`You have ${live.length} orders on the go: ${lines}. Which one do you mean?`, source);
+        const lines = live
+          .slice(0, 10)
+          .map((o) => `${o.id} (${o.status})`)
+          .join(', ');
+        return plain(`Your recent active orders include ${lines}. Which one do you mean?`, source);
       }
-      id = (live[0] ?? recent[0])?.id;
+      id = live[0]?.id ?? (await orders.list(user, 1, false))[0]?.id;
       if (!id) return plain('I cannot find any orders on your account yet.', source);
     }
 
-    const [order, tracking, delay] = await Promise.all([
-      tools.get_order(user, id),
-      tools.get_tracking(user, id),
-      tools.get_delay_reason(user, id),
-    ]);
+    const bound = await tools(user, id);
+    const order = bound.get_order();
+    const timeline = bound.get_order_timeline();
+    const [tracking, delay] = await Promise.all([bound.get_tracking(), bound.get_delay_reason()]);
     return {
-      answer: write(intent, { order, tracking, delay }),
+      answer: write(intent, { order, tracking, delay, timeline }),
       order_id: order.id,
       status: order.status,
       eta_seconds: tracking.eta_seconds,
       late: delay.late,
       delay_reason: order.status === 'CANCELLED' ? null : delay.reason,
-      tools_used: ['get_order', 'get_tracking', 'get_delay_reason'],
+      tools_used: bound.used,
       source,
     };
   }

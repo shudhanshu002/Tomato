@@ -1,22 +1,26 @@
 import { z } from 'zod';
 import type { Guard } from '../../platform/auth.ts';
 import type { Ctx } from '../../platform/context.ts';
+import { tx } from '../../platform/db.ts';
 import type { App } from '../../platform/http.ts';
-import { point } from '../../platform/schemas.ts';
+import { type Point, point } from '../../platform/schemas.ts';
 import type { Dispatch } from '../dispatch/service.ts';
 import type { Locations } from '../locations/service.ts';
 import { orderView, toView } from '../orders/routes.ts';
 import type { Order } from '../orders/service.ts';
 import { classifyDelay, DELAY_REASONS, type DelayReason } from '../support/delay.ts';
+import { OFFER_COUNTS } from '../support/tools.ts';
 import { estimate } from '../tracking/eta.ts';
 
-type OrderWithOffers = Order & { missed: number; open: number };
+type OrderWithOffers = Order & { missed: number; open: number; drops: Point[] };
 
 const WITH_OFFERS = `
-  SELECT o.*, coalesce(f.missed, 0) AS missed, coalesce(f.open, 0) AS open FROM orders o
+  SELECT o.*, CASE WHEN o.status='PICKED_UP' THEN ARRAY(
+   SELECT json_build_object('lat',d.dropoff_lat,'lng',d.dropoff_lng) FROM orders d
+   WHERE d.rider_id=o.rider_id AND d.status='PICKED_UP' AND d.id<>o.id
+  ) ELSE '{}' END AS drops, coalesce(f.missed, 0) AS missed, coalesce(f.open, 0) AS open FROM orders o
   LEFT JOIN LATERAL (
-    SELECT count(*) FILTER (WHERE status IN ('EXPIRED', 'DECLINED')) AS missed,
-           count(*) FILTER (WHERE status = 'PENDING') AS open
+    SELECT ${OFFER_COUNTS}
     FROM offers WHERE order_id = o.id) f ON true`;
 
 const board = z.object({
@@ -30,13 +34,27 @@ const board = z.object({
 export function opsRoutes(app: App, { db }: Ctx, dispatch: Dispatch, locations: Locations, guard: Guard) {
   const security = [{ bearer: [] }];
 
-  const delayOf = (o: OrderWithOffers, online: Set<string>) =>
-    classifyDelay(o, {
-      missedOffers: o.missed,
-      offerOpen: o.open > 0,
-      riderOnline: o.rider_id !== null && (o.status === 'DELIVERED' || online.has(o.rider_id)),
-      etaSeconds: estimate(o, null),
+  async function delaysFor(rows: OrderWithOffers[]) {
+    const ids = new Set(
+      rows.flatMap((o) =>
+        o.rider_id && (o.status === 'READY' || o.status === 'PICKED_UP') ? [o.rider_id] : [],
+      ),
+    );
+    const positions = new Map(
+      await Promise.all(
+        [...ids].map(async (id) => [id, await locations.position(id).catch(() => undefined)] as const),
+      ),
+    );
+    return rows.map((o) => {
+      const rider = o.rider_id ? positions.get(o.rider_id) : undefined;
+      return classifyDelay(o, {
+        missedOffers: o.missed,
+        offerOpen: o.open > 0,
+        riderOnline: rider === undefined ? null : rider !== null,
+        etaSeconds: estimate(o, rider ?? null, o.drops),
+      });
     });
+  }
 
   app.get(
     '/api/ops/dispatch',
@@ -80,10 +98,10 @@ export function opsRoutes(app: App, { db }: Ctx, dispatch: Dispatch, locations: 
         locations.onlinePositions(),
         dispatch.load(),
       ]);
-      const online = new Set(riders.map((r) => r.id));
+      const delays = await delaysFor(rows);
       return {
-        orders: rows.map((o) => {
-          const delay = delayOf(o, online);
+        orders: rows.map((o, i) => {
+          const delay = delays[i]!;
           return { ...toView(o), late: delay.late, delay_reason: delay.reason, offer_open: o.open > 0 };
         }),
         riders,
@@ -109,6 +127,7 @@ export function opsRoutes(app: App, { db }: Ctx, dispatch: Dispatch, locations: 
             reasons: z.array(
               z.object({ reason: z.enum(DELAY_REASONS), orders: z.number(), late: z.number() }),
             ),
+            hourly: z.array(z.object({ hour: z.string(), orders: z.number(), late: z.number() })),
             restaurants: z.array(
               z.object({ restaurant_id: z.string(), late: z.number(), top_reason: z.enum(DELAY_REASONS) }),
             ),
@@ -116,42 +135,56 @@ export function opsRoutes(app: App, { db }: Ctx, dispatch: Dispatch, locations: 
         },
       },
     },
-    async (req) => {
-      const { rows } = await db.query<OrderWithOffers>(
-        `${WITH_OFFERS} WHERE o.created_at > now() - $1 * interval '1 hour' AND o.status <> 'CANCELLED'
-         ORDER BY o.created_at DESC LIMIT 5000`,
-        [req.query.hours],
-      );
-      const online = new Set(await locations.online());
-      const byReason = new Map<DelayReason, { orders: number; late: number }>();
-      const byRestaurant = new Map<string, Map<DelayReason, number>>();
-      let late = 0;
-      for (const o of rows) {
-        const delay = delayOf(o, online);
-        const r = byReason.get(delay.reason) ?? { orders: 0, late: 0 };
-        r.orders++;
-        if (delay.late) {
-          r.late++;
-          late++;
-          const reasons = byRestaurant.get(o.restaurant_id) ?? new Map<DelayReason, number>();
-          reasons.set(delay.reason, (reasons.get(delay.reason) ?? 0) + 1);
-          byRestaurant.set(o.restaurant_id, reasons);
+    async (req) =>
+      tx(db, async (c) => {
+        // A cursor keeps the report on one snapshot without loading a week's orders into memory.
+        await c.query(
+          `DECLARE report NO SCROLL CURSOR FOR ${WITH_OFFERS}
+       WHERE o.created_at > now() - $1 * interval '1 hour' AND o.status <> 'CANCELLED'`,
+          [req.query.hours],
+        );
+        const hourly = new Map<string, { orders: number; late: number }>();
+        let orders = 0;
+        const byReason = new Map<DelayReason, { orders: number; late: number }>();
+        const byRestaurant = new Map<string, Map<DelayReason, number>>();
+        let late = 0;
+        for (;;) {
+          const { rows } = await c.query<OrderWithOffers>('FETCH FORWARD 1000 FROM report');
+          if (!rows.length) break;
+          orders += rows.length;
+          const delays = await delaysFor(rows);
+          for (const [i, o] of rows.entries()) {
+            const delay = delays[i]!;
+            const hour = `${o.created_at.toISOString().slice(0, 13)}:00:00.000Z`;
+            const bucket = hourly.get(hour) ?? { orders: 0, late: 0 };
+            bucket.orders++;
+            if (delay.late) bucket.late++;
+            hourly.set(hour, bucket);
+            const r = byReason.get(delay.reason) ?? { orders: 0, late: 0 };
+            r.orders++;
+            if (delay.late) {
+              r.late++;
+              late++;
+              const reasons = byRestaurant.get(o.restaurant_id) ?? new Map<DelayReason, number>();
+              reasons.set(delay.reason, (reasons.get(delay.reason) ?? 0) + 1);
+              byRestaurant.set(o.restaurant_id, reasons);
+            }
+            byReason.set(delay.reason, r);
+          }
         }
-        byReason.set(delay.reason, r);
-      }
-      return {
-        hours: req.query.hours,
-        orders: rows.length,
-        late,
-        reasons: [...byReason].map(([reason, n]) => ({ reason, ...n })).sort((a, b) => b.orders - a.orders),
-        restaurants: [...byRestaurant]
-          .map(([restaurant_id, reasons]) => {
-            const sorted = [...reasons].sort((a, b) => b[1] - a[1]);
-            return { restaurant_id, late: sorted.reduce((s, r) => s + r[1], 0), top_reason: sorted[0]![0] };
-          })
-          .sort((a, b) => b.late - a.late)
-          .slice(0, 20),
-      };
-    },
+        return {
+          hours: req.query.hours,
+          orders,
+          hourly: [...hourly].sort(([a], [b]) => a.localeCompare(b)).map(([hour, n]) => ({ hour, ...n })),
+          late,
+          reasons: [...byReason].map(([reason, n]) => ({ reason, ...n })).sort((a, b) => b.orders - a.orders),
+          restaurants: [...byRestaurant]
+            .map(([restaurant_id, reasons]) => {
+              const sorted = [...reasons].sort((a, b) => b[1] - a[1]);
+              return { restaurant_id, late: sorted.reduce((s, r) => s + r[1], 0), top_reason: sorted[0]![0] };
+            })
+            .sort((a, b) => b.late - a.late),
+        };
+      }),
   );
 }

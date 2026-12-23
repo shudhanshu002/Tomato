@@ -209,10 +209,27 @@ Run `npm test -- test/payments.test.ts --reporter=verbose` with dedicated test s
 
 ## Support answers
 
-`POST /api/support/ask` builds every sentence from the order itself. A language model is optional. When configured
-(`AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL`, any provider with an OpenAI-style API) it reads the question, in any language,
-and picks which tool to call. It never sees the order and never writes the answer, so it cannot invent a status. Without
-a model, or when it fails, simple rules pick the tool.
+Send a customer bearer token to `POST /api/support/ask` with a question such as
+`{"question":"Why is it late?"}`. Add `order_id` to select a particular order. Support checks active orders first,
+asks which one you mean if several are active, and uses the most recent finished order if none are active.
+Admins must specify an order. A customer asking about another account's order gets a 404.
+
+The server checks access before running `get_order`, `get_order_timeline`, `get_tracking` and `get_delay_reason`.
+They share the same order snapshot and ETA. The response includes the tools used, status, ETA in seconds,
+delay reason and a separate `late` flag. An individual step can run long while delivery remains on time.
+We compare estimated arrival, or actual delivery once complete, with the original promise plus a one-minute
+grace period. `UNDETERMINED` means the timeline doesn't establish a cause for a late arrival.
+
+Set `AI_BASE_URL`, `AI_API_KEY` and `AI_MODEL` to enable OpenAI-compatible routing. The provider receives the
+question with inline order IDs masked. Keep personal details out of the question. The server accepts one
+known tool call with empty arguments and writes the answer itself. A valid selection yields `source: "model"`.
+Missing configuration, malformed calls, provider errors and timeouts of up to four seconds fall back to
+`source: "template"` (previously `"rules"`).
+
+Admins can use `GET /api/ops/delays?hours=24` to review non-cancelled orders by reason, UTC creation hour,
+and restaurants with late orders. The report reads the requested window in pages of 1,000.
+Run `npm test -- test/support.test.ts test/delay.test.ts` against disposable test databases to exercise
+both routing paths and the delay rules without a provider key.
 
 ## Extras
 

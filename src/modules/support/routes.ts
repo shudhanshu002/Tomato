@@ -22,7 +22,16 @@ export function supportRoutes(app: App, support: Support, guard: Guard, limiter:
           'Answers are built from the order itself. A language model, when configured, only picks which tool fits ' +
           'the question. Without `order_id`, your current order is used.',
         security: [{ bearer: [] }],
-        body: z.object({ question: z.string().trim().min(1).max(1000), order_id: z.string().optional() }),
+        body: z.object({
+          question: z.string().trim().min(1).max(1000),
+          order_id: z
+            .string()
+            .trim()
+            .min(1)
+            .max(100)
+            .refine((id) => !id.includes('\0'))
+            .optional(),
+        }),
         response: {
           200: z.object({
             answer: z.string(),
@@ -32,7 +41,7 @@ export function supportRoutes(app: App, support: Support, guard: Guard, limiter:
             late: z.boolean().nullable(),
             delay_reason: z.enum(DELAY_REASONS).nullable(),
             tools_used: z.array(z.enum(TOOL_NAMES)),
-            source: z.enum(['model', 'rules']),
+            source: z.enum(['model', 'template']),
           }),
         },
       },

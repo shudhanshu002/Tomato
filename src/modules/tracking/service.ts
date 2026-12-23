@@ -31,20 +31,28 @@ export function createTracking({ db, log }: Ctx, orders: Orders, locations: Loca
     return rows;
   }
 
-  async function riderOf(o: Order): Promise<RiderPosition | null> {
-    if (!riderVisible(o)) return null;
-    // Without Redis the order page still works, just without a moving dot.
-    return locations.position(o.rider_id!).catch(() => null);
+  async function riderSignal(o: Order) {
+    if (!riderVisible(o)) return undefined;
+    // A failed read gives no evidence about whether the rider is online.
+    return locations.position(o.rider_id!).catch(() => undefined);
+  }
+
+  async function describeWithSignal(o: Order) {
+    const [signal, drops] = await Promise.all([riderSignal(o), otherDrops(o)]);
+    const rider = signal ?? null;
+    const eta = estimate(o, rider, drops);
+    return {
+      online: signal === undefined ? null : signal !== null,
+      details: {
+        eta_seconds: eta,
+        eta_at: eta === null ? null : new Date(Date.now() + eta * 1000).toISOString(),
+        rider_location: rider && { lat: rider.lat, lng: rider.lng, at: new Date(rider.at).toISOString() },
+      },
+    };
   }
 
   async function describe(o: Order): Promise<OrderExtras> {
-    const [rider, drops] = await Promise.all([riderOf(o), otherDrops(o)]);
-    const eta = estimate(o, rider, drops);
-    return {
-      eta_seconds: eta,
-      eta_at: eta === null ? null : new Date(Date.now() + eta * 1000).toISOString(),
-      rider_location: rider && { lat: rider.lat, lng: rider.lng, at: new Date(rider.at).toISOString() },
-    };
+    return (await describeWithSignal(o)).details;
   }
 
   /** Streams one order until it is finished or the customer leaves. The response is already ours to write to. */
@@ -148,7 +156,7 @@ export function createTracking({ db, log }: Ctx, orders: Orders, locations: Loca
           leaveRider = leave;
         }
       }
-      [rider, drops] = await Promise.all([riderOf(next), otherDrops(next)]);
+      [rider, drops] = await Promise.all([riderSignal(next).then((p) => p ?? null), otherDrops(next)]);
       order = next;
       return changes;
     };
@@ -228,6 +236,7 @@ export function createTracking({ db, log }: Ctx, orders: Orders, locations: Loca
 
   return {
     describe,
+    describeWithSignal,
     stream,
     closeAll() {
       for (const close of [...open]) close();

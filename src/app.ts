@@ -64,7 +64,7 @@ export async function createApp(config: Config) {
   const payments = createPayments(ctx, events);
   const dispatch = createDispatch(ctx, locations, events);
   const tracking = createTracking(ctx, orders, locations, createHub(subscriber));
-  const support = createSupport(ctx, orders, createTools(ctx, orders, tracking, locations));
+  const support = createSupport(ctx, orders, createTools(ctx, orders, tracking));
   const worker = createWorker(ctx, dispatch, orders, events);
 
   app.get('/healthz', { schema: { hide: true } }, async () => ({ ok: true }));

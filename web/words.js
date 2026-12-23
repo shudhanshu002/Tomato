@@ -16,11 +16,12 @@ export const WHY = {
   PAYMENT_PENDING: 'Payment not confirmed',
   RESTAURANT_SLOW_TO_ACCEPT: 'Restaurant slow to accept',
   KITCHEN_DELAY: 'Kitchen over its time',
-  NO_RIDER_AVAILABLE: 'No rider free nearby',
-  OFFERS_UNANSWERED: 'Riders not answering',
-  RIDER_SLOW_TO_PICKUP: 'Rider slow to reach the kitchen',
+  NO_RIDER_AVAILABLE: 'Wait for rider assignment',
+  OFFERS_UNANSWERED: 'Offer expired or declined',
+  RIDER_SLOW_TO_PICKUP: 'Pickup took longer than expected',
   RIDER_OFFLINE: 'Lost contact with the rider',
   SLOW_TRIP: 'Slow ride',
+  UNDETERMINED: 'Cause unclear',
   ON_TIME: 'On time',
 };
 

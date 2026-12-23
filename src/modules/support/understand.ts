@@ -5,15 +5,16 @@ export type Intent = 'where' | 'why_late' | 'change' | 'other';
 /** Good enough for the questions people really send, and it never has an outage. */
 export function guessIntent(question: string): Intent {
   const q = question.toLowerCase();
-  if (/\b(why|late|delay|delayed|slow|so long|taking|stuck|kyu|kyun|der)\b/.test(q)) return 'why_late';
+  if (/\b(late|delay|delayed|slow|so long|taking|stuck|kyu|kyun|der)\b/.test(q)) return 'why_late';
   if (/\b(cancel|refund|money back|change|address)\b/.test(q)) return 'change';
   if (
-    /\b(where|when|status|track|eta|arriv\w*|reach\w*|deliver\w*|order|food|rider|driver|kahan|kab|ready|long)\b/.test(
+    /\b(where (?:is|are) (?:it|they)|when (?:will|is) it|status|track|eta|arriv\w*|reach\w*|deliver\w*|order|food|rider|driver|kahan|kab|ready|long)\b/.test(
       q,
     )
   ) {
     return 'where';
   }
+  if (/^(where|when|why)\W*$/.test(q)) return q.startsWith('why') ? 'why_late' : 'where';
   return 'other';
 }
 
@@ -49,7 +50,7 @@ export async function askModel(config: Config, question: string): Promise<Intent
   const res = await fetch(`${config.AI_BASE_URL.replace(/\/$/, '')}/chat/completions`, {
     method: 'POST',
     headers: { authorization: `Bearer ${config.AI_API_KEY}`, 'content-type': 'application/json' },
-    signal: AbortSignal.timeout(config.AI_TIMEOUT_MS),
+    signal: AbortSignal.timeout(Math.min(4000, config.AI_TIMEOUT_MS)),
     body: JSON.stringify({
       model: config.AI_MODEL,
       tools: TOOL_CHOICES,
@@ -67,7 +68,17 @@ export async function askModel(config: Config, question: string): Promise<Intent
   });
   if (!res.ok) throw new Error(`AI provider answered ${res.status}`);
   const reply = (await res.json()) as {
-    choices?: { message?: { tool_calls?: { function?: { name?: string } }[] } }[];
+    choices?: { message?: { tool_calls?: { function?: { name?: string; arguments?: string } }[] } }[];
   };
-  return INTENT_OF[reply.choices?.[0]?.message?.tool_calls?.[0]?.function?.name ?? ''] ?? null;
+  const calls = reply.choices?.[0]?.message?.tool_calls;
+  if (!Array.isArray(calls) || calls.length !== 1) return null;
+  const fn = calls[0]?.function;
+  if (
+    typeof fn?.name !== 'string' ||
+    !Object.hasOwn(INTENT_OF, fn.name) ||
+    typeof fn.arguments !== 'string' ||
+    !/^\s*\{\s*\}\s*$/.test(fn.arguments)
+  )
+    return null;
+  return INTENT_OF[fn.name] ?? null;
 }

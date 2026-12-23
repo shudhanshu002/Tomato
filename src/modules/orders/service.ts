@@ -294,7 +294,7 @@ export function createOrders({ db }: Ctx, events: Events) {
   }
 
   // Read both from one PostgreSQL snapshot so a new event cannot carry an older order's coordinates or ETA.
-  async function trackingState(id: string, afterId: number) {
+  async function trackingState(id: string, afterId: number, viewer?: User) {
     type Change = { id: number; event: string; at: string };
     const { rows } = await db.query<Order & { changes: Change[] }>(
       `SELECT o.*, ARRAY(
@@ -305,6 +305,7 @@ export function createOrders({ db }: Ctx, events: Events) {
     );
     if (!rows[0]) throw notFound('Order');
     const { changes, ...order } = rows[0];
+    if (viewer && !isParty(viewer, order)) throw notFound('Order');
     return { order, changes: changes.map((e) => ({ ...e, at: new Date(e.at).toISOString() })) };
   }
 

@@ -11,6 +11,7 @@ export const DELAY_REASONS = [
   'RIDER_SLOW_TO_PICKUP',
   'RIDER_OFFLINE',
   'SLOW_TRIP',
+  'UNDETERMINED',
   'ON_TIME',
 ] as const;
 export type DelayReason = (typeof DELAY_REASONS)[number];
@@ -19,7 +20,7 @@ export interface DelayFacts {
   /** Offers for this order that riders let expire or turned down. */
   missedOffers: number;
   offerOpen: boolean;
-  riderOnline: boolean;
+  riderOnline: boolean | null;
   etaSeconds: number | null;
 }
 
@@ -52,18 +53,20 @@ export function classifyDelay(o: Order, f: DelayFacts, now = Date.now()): Delay 
     ['RESTAURANT_SLOW_TO_ACCEPT', over(o.paid_at, o.accepted_at, 180)],
     ['KITCHEN_DELAY', over(o.accepted_at, o.ready_at, o.prep_minutes * 60)],
     [f.missedOffers > 0 ? 'OFFERS_UNANSWERED' : 'NO_RIDER_AVAILABLE', over(o.ready_at, o.assigned_at, 120)],
-    [f.riderOnline ? 'RIDER_SLOW_TO_PICKUP' : 'RIDER_OFFLINE', over(o.assigned_at, o.picked_up_at, 600)],
     [
-      f.riderOnline ? 'SLOW_TRIP' : 'RIDER_OFFLINE',
+      o.status === 'READY' && f.riderOnline === false ? 'RIDER_OFFLINE' : 'RIDER_SLOW_TO_PICKUP',
+      over(o.assigned_at, o.picked_up_at, 600),
+    ],
+    [
+      o.status === 'PICKED_UP' && f.riderOnline === false ? 'RIDER_OFFLINE' : 'SLOW_TRIP',
       over(o.picked_up_at, o.delivered_at, rideSeconds(pickup(o), dropoff(o)) * 1.3 + 180),
     ],
   ];
   const [worst, overBy] = steps.reduce((a, b) => (b[1] > a[1] ? b : a));
 
-  let reason: DelayReason = overBy > 0 ? worst : late ? 'SLOW_TRIP' : 'ON_TIME';
+  let reason: DelayReason = overBy > 0 ? worst : late ? 'UNDETERMINED' : 'ON_TIME';
   // No need to wait two minutes to say it: nobody is even being asked.
   const searching = o.status === 'READY' && !o.rider_id && !f.offerOpen && over(o.ready_at, null, 10) > 0;
-  if (reason === 'ON_TIME' && searching)
-    reason = f.missedOffers > 0 ? 'OFFERS_UNANSWERED' : 'NO_RIDER_AVAILABLE';
+  if (overBy <= 0 && searching) reason = f.missedOffers > 0 ? 'OFFERS_UNANSWERED' : 'NO_RIDER_AVAILABLE';
   return { late, late_by_seconds: late ? lateBy : 0, reason };
 }

@@ -274,7 +274,7 @@ test('a language model may route the question, and its failures are invisible', 
     expect(good.answer).toMatch(/still on track/);
     for (mode of ['broken', 'lying'] as const) {
       const a = await ask('Where is my order?', order.id);
-      expect(a).toMatchObject({ source: 'rules', status: 'PLACED' });
+      expect(a).toMatchObject({ source: 'template', status: 'PLACED' });
       expect(a.answer).not.toMatch(/was delivered/i);
     }
   } finally {
