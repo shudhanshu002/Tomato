@@ -248,6 +248,28 @@ export function createOrders({ db }: Ctx, events: Events) {
     return get(id);
   }
 
+  /** Cancels orders that were never paid. Money that still arrives later is marked for refund. */
+  async function expireUnpaid(olderThanMinutes: number): Promise<number> {
+    const { rows } = await db.query<{ id: string }>(
+      `WITH stale AS (
+         SELECT id FROM orders
+         WHERE status = 'PLACED' AND payment_status = 'PENDING'
+           AND created_at < now() - $1 * interval '1 minute'
+         ORDER BY created_at LIMIT 200 FOR UPDATE SKIP LOCKED),
+       gone AS (
+         UPDATE orders SET status = 'CANCELLED', cancelled_at = now()
+         FROM stale WHERE orders.id = stale.id RETURNING orders.id)
+       INSERT INTO order_events(order_id, kind) SELECT id, 'CANCELLED' FROM gone RETURNING order_id AS id`,
+      [olderThanMinutes],
+    );
+    for (const { id } of rows) events.orderChanged(id);
+    return rows.length;
+  }
+
+  /** A client retries within minutes. After a week a key is only taking up space. */
+  const forgetOldKeys = () =>
+    db.query(`DELETE FROM idempotency_keys WHERE created_at < now() - interval '7 days'`);
+
   async function items(orderId: string) {
     const { rows } = await db.query<{ name: string; quantity: number; price_paise: number }>(
       'SELECT name, quantity, price_paise FROM order_items WHERE order_id = $1 ORDER BY position',
@@ -289,7 +311,19 @@ export function createOrders({ db }: Ctx, events: Events) {
     return menu(restaurantId);
   }
 
-  return { create, get, getFor, list, changeStatus, items, timeline, menu, saveMenu };
+  return {
+    create,
+    get,
+    getFor,
+    list,
+    changeStatus,
+    expireUnpaid,
+    forgetOldKeys,
+    items,
+    timeline,
+    menu,
+    saveMenu,
+  };
 }
 
 export type Orders = ReturnType<typeof createOrders>;

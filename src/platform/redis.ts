@@ -3,8 +3,20 @@ import { Redis } from 'ioredis';
 export type { Redis };
 
 export function createRedis(url: string): Redis {
-  // Fail a command quickly when Redis is away. A queue of stale pings is worth nothing.
-  return new Redis(url, { maxRetriesPerRequest: 1, commandTimeout: 2_000 });
+  // While Redis is away, fail at once instead of queueing. Orders do not need it, and must not wait for it.
+  return new Redis(url, { enableOfflineQueue: false, maxRetriesPerRequest: 0, commandTimeout: 1_000 });
+}
+
+/** Gives Redis a moment to connect at boot. The service starts either way. */
+export async function waitUntilReady(redis: Redis, ms: number): Promise<void> {
+  if (redis.status === 'ready') return;
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    redis.once('ready', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
 }
 
 /** Subscriptions must survive a reconnect, so this one waits for as long as it takes. */

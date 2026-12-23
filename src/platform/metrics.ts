@@ -32,5 +32,10 @@ export const metrics = {
     registers,
   }),
   ridersOnline: new Gauge({ name: 'riders_online', help: 'Riders heard from recently', registers }),
+  silentCarriers: new Gauge({
+    name: 'riders_silent_with_food',
+    help: 'Riders we cannot hear who have already picked food up. Someone should call them.',
+    registers,
+  }),
   openStreams: new Gauge({ name: 'tracking_open_streams', help: 'Customers watching right now', registers }),
 };

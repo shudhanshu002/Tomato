@@ -18,6 +18,8 @@ const schema = z.object({
   PORT: z.coerce.number().int().default(3000),
   LOG_LEVEL: z.string().default('info'),
   CORS_ORIGINS: z.string().default(''),
+  // How many proxies stand in front of us. Trusting more than there are lets callers fake their IP address.
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).default(1),
 
   DATABASE_URL: z.string().min(1),
   DATABASE_POOL: z.coerce.number().int().positive().default(20),
@@ -37,6 +39,8 @@ const schema = z.object({
   DISPATCH_CONCURRENCY: z.coerce.number().int().positive().default(4),
   // How long to wait before offering an order again to a rider who ignored it.
   REOFFER_AFTER_MS: z.coerce.number().int().default(15_000),
+  // An order nobody pays for is cancelled, so it does not sit in the customer's list for ever.
+  UNPAID_EXPIRES_MINUTES: z.coerce.number().int().positive().default(30),
   // A rider this silent before pickup loses the order to someone else.
   UNASSIGN_AFTER_MS: z.coerce.number().int().default(180_000),
 

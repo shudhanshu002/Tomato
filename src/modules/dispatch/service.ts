@@ -291,10 +291,15 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
 
   async function releaseSilentRiders() {
     await locations.sweep();
-    const { rows } = await db.query<{ id: string; rider_id: string }>(
-      `SELECT id, rider_id FROM orders WHERE status = 'READY' AND rider_id IS NOT NULL`,
+    const { rows: carried } = await db.query<{ id: string; rider_id: string; status: string }>(
+      `SELECT id, rider_id, status FROM orders WHERE status IN ('READY', 'PICKED_UP') AND rider_id IS NOT NULL`,
     );
     const online = new Set(await locations.online());
+    // Food that has left the restaurant is never given to someone else. A person has to sort that out.
+    const lost = carried.filter((o) => o.status === 'PICKED_UP' && !online.has(o.rider_id));
+    metrics.silentCarriers.set(new Set(lost.map((o) => o.rider_id)).size);
+
+    const rows = carried.filter((o) => o.status === 'READY');
     const watched = new Set(rows.map((r) => r.rider_id));
     for (const id of silentSince.keys()) if (online.has(id) || !watched.has(id)) silentSince.delete(id);
     const grace = config.UNASSIGN_AFTER_MS - config.OFFLINE_AFTER_MS;

@@ -25,7 +25,7 @@ import { createEvents } from './platform/events.ts';
 import { createHttp } from './platform/http.ts';
 import { metrics, registry } from './platform/metrics.ts';
 import { createRateLimiter } from './platform/rate-limit.ts';
-import { createRedis, createSubscriber } from './platform/redis.ts';
+import { createRedis, createSubscriber, waitUntilReady } from './platform/redis.ts';
 import { serveWeb } from './platform/web.ts';
 
 /** Builds the whole service from its config. Tests use this too, so what they exercise is what ships. */
@@ -41,6 +41,7 @@ export async function createApp(config: Config) {
   ctx.db.on('error', (err) => app.log.warn({ err }, 'idle database connection lost'));
   ctx.redis.on('error', (err) => app.log.warn({ err }, 'redis connection error'));
 
+  await waitUntilReady(ctx.redis, 3_000);
   const subscriber = createSubscriber(config.REDIS_URL);
   subscriber.on('error', (err) => app.log.warn({ err }, 'redis subscriber error'));
 
@@ -64,7 +65,7 @@ export async function createApp(config: Config) {
   const dispatch = createDispatch(ctx, locations, events);
   const tracking = createTracking(ctx, orders, locations, createHub(subscriber));
   const support = createSupport(ctx, orders, createTools(ctx, orders, tracking, locations));
-  const worker = createWorker(ctx, dispatch, events);
+  const worker = createWorker(ctx, dispatch, orders, events);
 
   app.get('/healthz', { schema: { hide: true } }, async () => ({ ok: true }));
   app.get('/readyz', { schema: { hide: true } }, async (_req, reply) => {

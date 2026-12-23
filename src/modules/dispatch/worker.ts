@@ -1,5 +1,6 @@
 import type { Ctx } from '../../platform/context.ts';
 import type { Events } from '../../platform/events.ts';
+import type { Orders } from '../orders/service.ts';
 import type { Dispatch } from './service.ts';
 
 const IDLE_MS = 250;
@@ -7,6 +8,7 @@ const IDLE_MS = 250;
 export function createWorker(
   { config, log }: Pick<Ctx, 'config' | 'log'>,
   dispatch: Dispatch,
+  orders: Orders,
   events: Events,
 ) {
   let running = false;
@@ -44,6 +46,8 @@ export function createWorker(
       try {
         await dispatch.updateSurge();
         if (second % 5 === 0) await dispatch.releaseSilentRiders();
+        if (second % 60 === 0) await orders.expireUnpaid(config.UNPAID_EXPIRES_MINUTES);
+        if (second % 3600 === 0) await orders.forgetOldKeys();
       } catch (err) {
         log.error({ err }, 'dispatch housekeeping failed');
       }
