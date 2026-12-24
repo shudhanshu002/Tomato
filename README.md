@@ -13,7 +13,15 @@ No order goes to two riders, and no rider is given more than they can carry.
 | 300 orders, 100 riders, 2 minutes                                    | All delivered, 0 double assignments, no rider above 2 orders         |
 | 900 orders, 500 riders, 2 minutes, on top of 1.5 million past orders | All delivered, 0 double assignments, first offer within 12 ms at p95 |
 
-The load runs used simulated riders moving 30 times faster than real ones, on one two-core machine that also ran the
+| Checked on the live site, from a home connection in India | Result                                                                   |
+| --------------------------------------------------------- | ------------------------------------------------------------------------ |
+| Acceptance script                                         | 53 of 54 passed                                                          |
+| 300 orders, 100 riders, 2 minutes                         | All delivered, no server errors, no rider above 2 orders                 |
+| 500 pings from 100 riders, p95                            | 4,107 ms at the client, the check that failed. About 40 ms at the server |
+
+[What we make of the slow ping check](docs/load-tests.md#the-live-site).
+
+The local load runs used simulated riders moving 30 times faster than real ones, on one two-core machine that also ran the
 databases and the client. One in ten offers was ignored on purpose, and each of those costs the 30 seconds the brief asks
 for. [All load tests](docs/load-tests.md), including slower riders and a 0.1 CPU limit.
 

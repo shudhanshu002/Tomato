@@ -1,6 +1,6 @@
 # Load tests
 
-Every number here comes from one run on a development machine, with the conditions stated beside it.
+Every number here comes from one run, on a development machine unless it says otherwise, with the conditions stated beside it.
 [Dispatch verification](dispatch-verification.md) covers the races and the small-CPU runs in depth.
 
 ## 300 orders in two minutes
@@ -51,6 +51,35 @@ Use the separate window counts to judge any two-minute assignment target.
 [The database audit](../scripts/dispatch-audit.ts) matches each order to its accepted offer and
 assignment event, replays overlapping assignments against each rider's capacity, and checks for
 unreleased slots. Without database access the simulator reports client observations only.
+
+## The live site
+
+Run on 24 December 2026 from a home connection in India, against Railway in Singapore.
+
+```sh
+npm run verify -- https://tomato-api-production-04b9c24f.up.railway.app
+npm run simulate -- --orders 300 --drain-seconds 480 --url https://tomato-api-production-04b9c24f.up.railway.app
+```
+
+The acceptance script passed 53 of 54 checks. The one that failed was 500 pings from 100 riders, with a p95 of
+4,107 ms at the client against a limit of 1,500 ms. A single small request took 574 ms from the same place.
+Railway's own request log for both runs puts location pings at 39 ms p95 inside the service, and 133 ms in the
+slowest minute. The API never used more than a quarter of a CPU core. So the time went on the way there and back.
+The limit stays as it is.
+
+| Order rush, seen by the client | Result                                    |
+| ------------------------------ | ----------------------------------------- |
+| Placed / assigned / delivered  | 300 / 300 / 300                           |
+| Assigned / delivered by 120 s  | 233 / 44                                  |
+| Time of last delivery          | 446 s                                     |
+| Peak load per rider            | 2 of 2                                    |
+| READY to first offer seen, p50 | 914 ms                                    |
+| READY to first offer seen, p95 | 44,537 ms, waiting for a free rider       |
+| Server errors                  | 0 in about 36,800 requests over both runs |
+
+That run printed FAIL, because three requests never got a reply and the simulator then allowed none. All three were
+retried and no order was lost. It now allows one unanswered request in a thousand and still fails on any error the server
+sends. There was no database access from outside, so this run has no database audit.
 
 ## Earlier audits
 
