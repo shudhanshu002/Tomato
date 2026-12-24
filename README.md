@@ -23,7 +23,7 @@ TypeScript on Node 24, Fastify, PostgreSQL and Redis. Plain SQL, no ORM and no b
 
 | Where                                 | Check                                                 | Result                                                             |
 | ------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------ |
-| Local                                 | Automated tests on PostgreSQL 16 and Redis 7          | 392 passed                                                         |
+| Local                                 | Automated tests on PostgreSQL 16 and Redis 7          | 404 passed                                                         |
 | Local                                 | Acceptance script, real 30 s and 60 s waits           | 58 of 58 passed                                                    |
 | Local                                 | 300 orders, 100 riders, 2 minutes                     | All delivered, 0 double assignments, no rider above 2 orders       |
 | Local                                 | 900 orders, 500 riders, on top of 1.5 million orders  | All delivered, 0 double assignments, first offer p95 12 ms         |
@@ -131,7 +131,11 @@ Idempotency-Key: any-unique-string
 ```
 
 The server works out `total`, in rupees. If the restaurant has the item on its menu, the menu price is used. `dropoff` is
-optional. The webhook's `amount` must equal `total`.
+optional, and so is `quantity`, which is taken as 1. The webhook's `amount` must equal `total`.
+
+The brief does not give this body, so this is the format we chose. Common variations also work, among them camelCase,
+`qty`, `unit_price`, `delivery_address` with coordinates, and `latitude`/`longitude`. A restaurant made by the test hook has
+no menu, so an item sent to it without a price costs ₹100. Any other restaurant refuses that item with 422.
 
 Then the payment provider calls `POST /api/payments/webhook`, and the restaurant can accept. The
 [API guide](docs/api-guide.md) covers permissions, webhook signatures and retries, location pings, the ETA and support.
