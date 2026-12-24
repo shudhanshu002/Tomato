@@ -4,9 +4,9 @@ Tomato dispatches food orders in one city. When food is ready, a background work
 eligible rider with capacity. Customers can watch the trip and see their ETA change as the rider moves.
 No order goes to two riders, and no rider is given more than they can carry.
 
-**Public deployment pending.** Locally: [API docs](http://localhost:3000/docs) · [Control room](http://localhost:3000/)
+**Live:** [API docs](https://tomato-api-production-04b9c24f.up.railway.app/docs) · [OpenAPI JSON](https://tomato-api-production-04b9c24f.up.railway.app/docs/json) · [Health](https://tomato-api-production-04b9c24f.up.railway.app/readyz) · [Control room](https://tomato-api-production-04b9c24f.up.railway.app/)
 
-| Checked                                                              | Result                                                               |
+| Checked locally                                                      | Result                                                               |
 | -------------------------------------------------------------------- | -------------------------------------------------------------------- |
 | Acceptance script, real 30 s offer and 60 s offline waits            | 54 of 54 passed                                                      |
 | Automated tests on PostgreSQL 16 and Redis 7                         | 380 passed                                                           |
@@ -207,6 +207,13 @@ If 5432 or 6379 is busy, set `TOMATO_POSTGRES_PORT` or `TOMATO_REDIS_PORT` and u
 such as `/9` for tests.
 
 ## Deploy
+
+The live service runs on Railway: this repository's Dockerfile, a PostgreSQL service named `tomato-db` and a Redis service
+named `Redis`, all in one project. The app needs `DATABASE_URL=${{tomato-db.DATABASE_URL}}` and
+`REDIS_URL=${{Redis.REDIS_URL}}`, the secrets listed under Settings, and `/healthz` as its health check. Tables are created
+at startup. A Render blueprint is included as an alternative.
+
+### Render
 
 [Deploy the judging environment on Render](https://render.com/deploy?repo=https://github.com/shudhanshu002/Tomato)
 
