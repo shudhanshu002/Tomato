@@ -109,6 +109,9 @@ export function createIdentity({ db, config }: Ctx, tokens: Tokens, locations: L
     });
     if (config.EVAL_RIDERS_START_ONLINE) {
       await Promise.all(made.riders.map((id) => locations.ping(id, req.near)));
+    } else {
+      // Only a hint, so Redis being away must not stop the accounts from being handed out.
+      await locations.place(made.riders, req.near).catch(() => {});
     }
     const withTokens = (ids: string[], role: Role) =>
       Promise.all(ids.map(async (id) => ({ id, token: await tokens.signUser({ id, role }, '24h') })));

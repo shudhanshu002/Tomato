@@ -483,6 +483,7 @@ test('reassignment switches the customer stream and detaches the former rider', 
     await t.locations.ping(replacement.id, offset(NEAR, 350, 0));
     await t.locations.leave(rider.id);
     t.config.UNASSIGN_AFTER_MS = t.config.OFFLINE_AFTER_MS;
+    await t.ctx.db.query("UPDATE orders SET assigned_at = now() - interval '1 hour' WHERE id = $1", [id]);
     await t.dispatch.releaseSilentRiders();
     expect(await live.next((e) => e.event === 'UNASSIGNED')).toMatchObject({
       rider_id: null,

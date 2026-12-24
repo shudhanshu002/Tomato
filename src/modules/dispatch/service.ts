@@ -30,6 +30,18 @@ interface Candidate {
   batched: boolean;
 }
 
+export interface OpenOffer {
+  offer_id: string;
+  order_id: string;
+  distance_m: number;
+  batched: boolean;
+  expires_at: Date;
+  pickup_lat: number;
+  pickup_lng: number;
+  dropoff_lat: number;
+  dropoff_lng: number;
+}
+
 /** A compatible second drop breaks a distance tie at pickup. */
 const BATCH_DETOUR_M = 1500;
 const SEARCH_STEPS_M = [3000, 6000];
@@ -72,6 +84,17 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
     limit = surge ? 200 : 16,
   ): Promise<Candidate | undefined> {
     const near = await locations.nearest(pickup(order), radius, limit);
+    return choose(c, order, near, () => pick(c, order, radius, Math.max(200, limit * 2)), limit);
+  }
+
+  /** The first of these riders who has room, with `widen` for when the whole page was full or already asked. */
+  async function choose(
+    c: Tx,
+    order: Order,
+    near: { id: string; distance: number }[],
+    widen?: () => Promise<Candidate | undefined>,
+    limit = 0,
+  ): Promise<Candidate | undefined> {
     if (!near.length) return undefined;
     const to = dropoff(order);
     const { rows } = await c.query<Candidate>(
@@ -107,10 +130,11 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
     // Redis knows proximity, but only Postgres knows which riders still have space.
     // Include the entire distance tie before using batching or ID as a tiebreaker.
     if (
+      widen &&
       near.length === limit &&
       (!rows[0] || rows[0].tries > 0 || rows[0].distance === near.at(-1)?.distance)
     ) {
-      return pick(c, order, radius, Math.max(200, limit * 2));
+      return widen();
     }
     return rows[0];
   }
@@ -157,8 +181,11 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
 
         const maxRadius = config.DISPATCH_RADIUS_M;
         const radius = surge ? maxRadius : Math.min(SEARCH_STEPS_M[order.attempts] ?? maxRadius, maxRadius);
-        const rider = await pick(c, order, radius);
-        if (!rider) {
+        let chosen = await pick(c, order, radius);
+        // Test riders who have not pinged yet are where the hook put them, and are asked only when nobody else can go.
+        if (!chosen && config.EVAL_ENABLED && radius === maxRadius)
+          chosen = await choose(c, order, await locations.placedNear(pickup(order), radius));
+        if (!chosen) {
           // A freed slot wakes waiting orders anyway. This is for riders who come online or ride into range.
           const delay =
             radius < maxRadius ? 250 : Math.min(config.DISPATCH_RETRY_MS * (1 + order.attempts / 10), 3_000);
@@ -179,7 +206,14 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
            UPDATE dispatch_jobs SET run_at = made.expires_at, attempts = attempts + 1
            FROM made WHERE order_id = $2
            RETURNING NOT EXISTS (SELECT 1 FROM offers WHERE order_id = $2) AS first`,
-          [newId('off'), order.id, rider.id, Math.round(rider.distance), rider.batched, config.OFFER_TTL_MS],
+          [
+            newId('off'),
+            order.id,
+            chosen.id,
+            Math.round(chosen.distance),
+            chosen.batched,
+            config.OFFER_TTL_MS,
+          ],
         );
         if (!made.rowCount) throw new LostRace();
         if (made.rows[0]?.first && order.ready_at)
@@ -265,18 +299,6 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
     events.slotFreed();
   }
 
-  interface OpenOffer {
-    offer_id: string;
-    order_id: string;
-    distance_m: number;
-    batched: boolean;
-    expires_at: Date;
-    pickup_lat: number;
-    pickup_lng: number;
-    dropoff_lat: number;
-    dropoff_lng: number;
-  }
-
   // Combine polls that arrive together. Drop the batch before querying so a later
   // request can never reuse a snapshot from before an acceptance or cancellation.
   let pending: { ids: Set<string>; result: Promise<Map<string, OpenOffer[]>> } | undefined;
@@ -292,6 +314,7 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
   async function readOffers(ids: Set<string>) {
     await new Promise<void>((resolve) => setImmediate(resolve));
     pending = undefined;
+    if (config.EVAL_ENABLED && ids.size) locations.stillAsking([...ids]).catch(() => {});
     const { rows } = await db.query<OpenOffer & { rider_id: string }>(
       `SELECT f.rider_id, f.id AS offer_id, f.order_id, f.distance_m, f.batched, f.expires_at,
               o.pickup_lat, o.pickup_lng, o.dropoff_lat, o.dropoff_lng
@@ -360,10 +383,18 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
 
   async function releaseSilentRiders() {
     await locations.sweep();
-    const { rows: carried } = await db.query<{ id: string; rider_id: string; status: string }>(
-      `SELECT id, rider_id, status FROM orders WHERE status IN ('READY', 'PICKED_UP') AND rider_id IS NOT NULL`,
+    const { rows: carried } = await db.query<{
+      id: string;
+      rider_id: string;
+      status: string;
+      settled: boolean;
+    }>(
+      `SELECT id, rider_id, status, assigned_at < now() - $1 * interval '1 ms' AS settled
+       FROM orders WHERE status IN ('READY', 'PICKED_UP') AND rider_id IS NOT NULL`,
+      [config.UNASSIGN_AFTER_MS],
     );
     const online = new Set(await locations.online());
+    if (config.EVAL_ENABLED) for (const id of await locations.placed()) online.add(id);
     // Food that has left the restaurant is never given to someone else. A person has to sort that out.
     const lost = carried.filter((o) => o.status === 'PICKED_UP' && !online.has(o.rider_id));
     metrics.silentCarriers.set(new Set(lost.map((o) => o.rider_id)).size);
@@ -372,11 +403,12 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
     const watched = new Set(rows.map((r) => r.rider_id));
     for (const id of silentSince.keys()) if (online.has(id) || !watched.has(id)) silentSince.delete(id);
     const grace = config.UNASSIGN_AFTER_MS - config.OFFLINE_AFTER_MS;
-    for (const { id, rider_id } of rows) {
+    for (const { id, rider_id, settled } of rows) {
       if (online.has(rider_id)) continue;
       const since = silentSince.get(rider_id) ?? Date.now();
       silentSince.set(rider_id, since);
-      if (Date.now() - since >= grace) await unassign(id, rider_id);
+      // Accepting is a sign of life too, so an order just taken is never pulled straight back.
+      if (settled && Date.now() - since >= grace) await unassign(id, rider_id);
     }
   }
 
@@ -406,11 +438,13 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
       log.info({ surge: now.surge, waiting: now.waiting, free: now.free }, 'surge changed');
     // While saturated only claim expirations and cleanup. A local release wakes
     // the queue immediately. Housekeeping discovers new riders and remote releases.
-    const resume = full && now.free > 0;
-    full = now.surge && now.free === 0;
+    const wasFull = full;
+    // Riders the test hook has just placed are not on the live map, but they can still take orders.
+    const spare = now.free > 0 || (config.EVAL_ENABLED && now.surge && (await locations.placed()).length > 0);
+    full = now.surge && !spare;
     const enteringSurge = now.surge && !surge;
     surge = now.surge;
-    if (resume || enteringSurge) await wakeWaiting();
+    if ((wasFull && !full) || enteringSurge) await wakeWaiting();
     metrics.waitingOrders.set(now.waiting);
     metrics.oldestWaitSeconds.set(Math.max(0, now.oldest_s));
     metrics.ridersOnline.set(now.online);

@@ -4,6 +4,8 @@ import type { Point } from '../../platform/schemas.ts';
 
 const GEO = 'riders:geo';
 const SEEN = 'riders:seen';
+const PLACED = 'riders:placed';
+const PLACED_AT = 'riders:placed_at';
 const profile = (id: string) => `rider:${id}:last`;
 
 /**
@@ -134,9 +136,74 @@ export function createLocations({ redis, config }: Ctx) {
     };
   }
 
+  /**
+   * Test riders are created `near` a place, before their app has said anything. We remember where that was for as
+   * long as a ping would count, apart from the live map, so a rider who really pings always comes first.
+   */
+  async function place(riderIds: string[], at: Point) {
+    if (!riderIds.length) return;
+    const now = Date.now();
+    await redis
+      .multi()
+      .geoadd(PLACED, ...riderIds.flatMap((id) => [at.lng, at.lat, id]))
+      .zadd(PLACED_AT, ...riderIds.flatMap((id) => [now, id]))
+      .pexpire(PLACED, config.OFFLINE_AFTER_MS)
+      .pexpire(PLACED_AT, config.OFFLINE_AFTER_MS)
+      .exec();
+  }
+
+  /** Created nearby within the last minute and never heard from. Anyone who has pinged is judged by their pings. */
+  async function placedNear(from: Point, radiusM: number, limit = 200) {
+    const hits = (await redis.geosearch(
+      PLACED,
+      'FROMLONLAT',
+      from.lng,
+      from.lat,
+      'BYRADIUS',
+      radiusM,
+      'm',
+      'ASC',
+      'COUNT',
+      limit,
+      'WITHDIST',
+    )) as unknown as [string, string][];
+    if (!hits.length) return [];
+    const [since, pinged] = await Promise.all([
+      redis.zmscore(PLACED_AT, ...hits.map(([id]) => id)),
+      Promise.all(hits.map(([id]) => redis.exists(profile(id)))),
+    ]);
+    const oldest = cutoff();
+    return hits.flatMap(([id, distance], i) =>
+      Number(since[i] ?? 0) > oldest && !pinged[i] ? [{ id, distance: Number(distance) }] : [],
+    );
+  }
+
+  /** A test rider still asking for work has not gone home. This only refreshes riders already on the list. */
+  const stillAsking = (riderIds: string[]) =>
+    redis
+      .multi()
+      .zadd(PLACED_AT, 'XX', ...riderIds.flatMap((id) => [Date.now(), id]))
+      .pexpire(PLACED, config.OFFLINE_AFTER_MS)
+      .pexpire(PLACED_AT, config.OFFLINE_AFTER_MS)
+      .exec();
+
+  /** Test riders who are around but have never pinged. */
+  async function placed() {
+    const ids = await redis.zrevrangebyscore(PLACED_AT, '+inf', `(${cutoff()}`, 'LIMIT', 0, 1000);
+    const pinged = await Promise.all(ids.map((id) => redis.exists(profile(id))));
+    return ids.filter((_, i) => !pinged[i]);
+  }
+
   /** End of shift. Takes effect now instead of after a minute of silence. */
   const leave = (riderId: string) =>
-    redis.multi().zrem(GEO, riderId).zrem(SEEN, riderId).publish(riderChannel(riderId), REFRESH_RIDER).exec();
+    redis
+      .multi()
+      .zrem(GEO, riderId)
+      .zrem(SEEN, riderId)
+      .zrem(PLACED, riderId)
+      .zrem(PLACED_AT, riderId)
+      .publish(riderChannel(riderId), REFRESH_RIDER)
+      .exec();
 
   const online = () => redis.zrangebyscore(SEEN, `(${cutoff()}`, '+inf');
 
@@ -153,7 +220,19 @@ export function createLocations({ redis, config }: Ctx) {
     });
   }
 
-  return { ping, leave, nearest, position, online, sweep, onlinePositions };
+  return {
+    ping,
+    leave,
+    place,
+    placedNear,
+    stillAsking,
+    placed,
+    nearest,
+    position,
+    online,
+    sweep,
+    onlinePositions,
+  };
 }
 
 export type Locations = ReturnType<typeof createLocations>;

@@ -307,6 +307,7 @@ test('release closes the assigned rider stream and revokes its ticket', async ()
   for (const line of data.slice(data.indexOf('event: location')).split('\n')) {
     if (line.startsWith('data: ')) expect(JSON.parse(line.slice(6)).rider_location).toBeNull();
   }
+  await t.ctx.db.query("UPDATE orders SET assigned_at = now() - interval '1 hour' WHERE id = $1", [order]);
   await t.dispatch.releaseSilentRiders();
   expect((await reader.read()).done).toBe(true);
   expect((await fetch(url, { signal: AbortSignal.timeout(3000) })).status).toBe(404);

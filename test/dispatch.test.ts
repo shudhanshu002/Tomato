@@ -290,6 +290,12 @@ test('a rider who vanishes before pickup loses the order to the next one', async
   try {
     await t.ctx.redis.zadd('riders:seen', Date.now(), b!.id);
     await t.dispatch.releaseSilentRiders();
+    // Long silent, but they accepted this order seconds ago. It is theirs for now.
+    expect((await t.orders.get(id)).rider_id).toBe(a!.id);
+    await t.ctx.db.query("UPDATE orders SET assigned_at = now() - interval '181 seconds' WHERE id = $1", [
+      id,
+    ]);
+    await t.dispatch.releaseSilentRiders();
   } finally {
     Date.now = realNow;
   }
@@ -509,6 +515,7 @@ test('a full fleet still expires reservations and resumes dispatch when a rider 
   const first = await readyOrder();
   await t.dispatch.step();
   for (let i = 0; i < 6; i++) await readyOrder();
+  await t.ctx.redis.del('riders:placed', 'riders:placed_at'); // the one who joins later has not arrived yet
   await t.dispatch.updateSurge();
   expect(await t.dispatch.step()).toBe('idle');
   await t.ctx.db.query("UPDATE offers SET expires_at = clock_timestamp() - interval '1 ms'");
@@ -536,4 +543,69 @@ test('a distance tie across the first search page still considers a compatible r
   const id = await readyOrder();
   expect(await t.dispatch.step()).toBe('offered');
   expect(await offers(match)).toMatchObject([{ order_id: id, batched: true }]);
+});
+
+/** Steps until nothing more can be offered at this moment. */
+async function settle() {
+  for (let quiet = 0; quiet < 25; ) {
+    const did = await t.dispatch.step();
+    quiet = did === 'offered' ? 0 : quiet + 1;
+    if (did === 'no_rider' || did === 'idle')
+      await t.ctx.db.query(
+        `UPDATE dispatch_jobs SET run_at = now() WHERE order_id NOT IN (SELECT order_id FROM offers WHERE status = 'PENDING')`,
+      );
+  }
+}
+
+test('a test rider who has not pinged yet is asked, but only when no pinging rider can go', async () => {
+  const [quiet, far] = (await riders(2, 1)) as [Actor, Actor];
+  await ping(far, 2500);
+  const first = await readyOrder();
+  await settle();
+  expect(await offers(quiet)).toEqual([]);
+  expect((await offers(far))[0]!.order_id).toBe(first);
+
+  // The one who pings is now full, so the other is next. And still no more than they can carry.
+  const second = await readyOrder();
+  await readyOrder();
+  await settle();
+  expect((await offers(quiet)).map((o) => o.order_id)).toEqual([second]);
+  expect((await accept(quiet, (await offers(quiet))[0]!.offer_id)).status).toBe(200);
+});
+
+test('having pinged once, or a minute of saying nothing, ends that', async () => {
+  const [left, silent, old] = (await riders(3)) as [Actor, Actor, Actor];
+  await ping(left, 10);
+  await t.call('DELETE', `/api/riders/${left.id}/location`, left.token);
+  await ping(silent, 10);
+  await t.ctx.redis.zadd('riders:seen', Date.now() - 61_000, silent.id);
+  await t.ctx.redis.zadd('riders:placed_at', Date.now() - 61_000, old.id);
+  await readyOrder();
+  await settle();
+  for (const r of [left, silent, old]) expect(await offers(r)).toEqual([]);
+});
+
+test('a test rider who keeps asking for offers stays available past the first minute', async () => {
+  const [asking, gone] = (await riders(2)) as [Actor, Actor];
+  await t.ctx.redis.zadd('riders:placed_at', Date.now() - 50_000, asking.id, Date.now() - 50_000, gone.id);
+  await offers(asking);
+  await until(
+    async () => Number(await t.ctx.redis.zscore('riders:placed_at', asking.id)) > Date.now() - 5_000,
+  );
+  await t.ctx.redis.zadd('riders:placed_at', Date.now() - 61_000, gone.id);
+  const id = await readyOrder();
+  await settle();
+  expect((await offers(asking)).map((o) => o.order_id)).toEqual([id]);
+  expect(await offers(gone)).toEqual([]);
+});
+
+test('a rush with a fleet that never pings still reaches every rider, and nobody gets too much', async () => {
+  const fleet = await riders(6, 2);
+  for (let i = 0; i < 15; i++) await readyOrder();
+  await t.dispatch.updateSurge();
+  await settle();
+  const held = await Promise.all(fleet.map(async (r) => (await offers(r)).length));
+  expect(held).toEqual([2, 2, 2, 2, 2, 2]);
+  await t.ctx.redis.flushdb();
+  await t.dispatch.updateSurge(); // leave the shared service as we found it
 });
