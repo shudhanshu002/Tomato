@@ -17,7 +17,7 @@ Street tiles could not load where these pictures were taken, so the map shows it
 TypeScript on Node 24, Fastify, PostgreSQL and Redis. Plain SQL, no ORM and no build step.
 
 [Results](#results) · [Try the live site](#try-the-live-site) · [Run it](#run-it) · [Design](#how-it-fits-together) ·
-[Brief, code and tests](#what-the-brief-asked-for) · [Limits](#known-limits)
+[Architecture](ARCHITECTURE.md) · [Brief, code and tests](#what-the-brief-asked-for) · [Limits](#known-limits)
 
 ## Results
 
