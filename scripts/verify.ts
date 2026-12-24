@@ -421,6 +421,11 @@ check(
   trick,
 );
 check('another customer’s order stays private', (await help('Where is it?', order.id, bob)).status === 404);
+console.log(
+  [where, why, trick].some((a) => a.source === 'model')
+    ? '       an AI model is choosing the tool'
+    : '       no AI model answered, so the built-in rules chose the tool',
+);
 await move(order.id, 'DELIVERED', b);
 check('delivered, and the stream said goodbye', await heard((e) => e.type === 'end'));
 check(

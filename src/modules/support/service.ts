@@ -121,8 +121,10 @@ export function createSupport({ config, log }: Ctx, orders: Orders, tools: Tools
     try {
       const intent = await askModel(config, question);
       if (intent) return { intent, source: 'model' };
-    } catch {
-      log.warn('AI provider unavailable, using rules');
+      if (config.AI_API_KEY) log.warn('AI provider did not pick one of our tools, using rules');
+    } catch (err) {
+      // Only the message, such as "AI provider answered 401". Never the request, which carries the key.
+      log.warn({ reason: (err as Error).message }, 'AI provider unavailable, using rules');
     }
     return { intent: guessIntent(question), source: 'template' };
   }
