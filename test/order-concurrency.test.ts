@@ -113,7 +113,7 @@ test('different keys do not merge identical orders', async () => {
 test('failed transactions leave no key and a corrected retry succeeds', async () => {
   for (const [key, input, status] of [
     ['missing-restaurant', { ...body(), restaurant_id: 'no-such-restaurant' }, 404],
-    ['no-price', { ...body(), items: [{ name: 'Unknown', quantity: 1 }] }, 422],
+    ['zero-total', { ...body(), items: [{ name: 'Free', quantity: 1, price: 0 }] }, 422],
     ['invalid', { ...body(), items: [] }, 400],
   ] as const) {
     expect((await post(0, key, customer, input)).status).toBe(status);

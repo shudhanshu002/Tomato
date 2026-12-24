@@ -62,7 +62,7 @@ const newOrder = z.object({
       z.object({
         name: z.string().trim().min(1).max(200).optional(),
         menu_item_id: z.string().optional(),
-        quantity: z.int().min(1).max(100),
+        quantity: z.int().min(1).max(100).describe('Taken as 1 when left out'),
         price: rupees.optional().describe('Price of one, in rupees. Ignored when the item is on the menu.'),
       }),
     )
@@ -72,27 +72,56 @@ const newOrder = z.object({
   notes: z.string().max(500).optional(),
 });
 
-/** Other common spellings of the same fields. The documented names win when both are present. */
+type Fields = Record<string, unknown>;
+const isFields = (v: unknown): v is Fields => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+function rename(o: Fields, names: Record<string, string>) {
+  for (const [from, to] of Object.entries(names))
+    if (o[to] === undefined && o[from] !== undefined) o[to] = o[from];
+}
+
+const DROPOFF_NAMES = [
+  'dropoff_location',
+  'dropoffLocation',
+  'delivery_location',
+  'deliveryLocation',
+  'delivery_address',
+  'deliveryAddress',
+  'drop',
+  'location',
+];
+
+/**
+ * Other common spellings of the same fields. The documented names win when both are present. Nothing is guessed about
+ * values: a wrong number is still refused, and a delivery address that is only text cannot be placed on a map.
+ */
 function acceptAliases(body: unknown) {
-  if (typeof body !== 'object' || body === null) return;
-  const rename = (target: object, names: Record<string, string>) => {
-    const o = target as Record<string, unknown>;
-    for (const [from, to] of Object.entries(names))
-      if (o[to] === undefined && o[from] !== undefined) o[to] = o[from];
-  };
-  rename(body, { restaurantId: 'restaurant_id', dropoff_location: 'dropoff', delivery_location: 'dropoff' });
-  const { items } = body as { items?: unknown };
-  if (!Array.isArray(items)) return;
-  for (const i of items) {
-    if (typeof i === 'object' && i !== null) {
-      rename(i, {
-        qty: 'quantity',
-        unit_price: 'price',
-        unitPrice: 'price',
-        menuItemId: 'menu_item_id',
-        item_id: 'menu_item_id',
-      });
-    }
+  if (!isFields(body)) return;
+  rename(body, { restaurantId: 'restaurant_id' });
+  for (const name of DROPOFF_NAMES)
+    if (body.dropoff === undefined && isFields(body[name])) body.dropoff = body[name];
+  if (body.dropoff === undefined && (body.dropoff_lat !== undefined || body.dropoff_lng !== undefined))
+    body.dropoff = { lat: body.dropoff_lat, lng: body.dropoff_lng };
+  if (isFields(body.dropoff)) rename(body.dropoff, { latitude: 'lat', longitude: 'lng', lon: 'lng' });
+
+  if (!Array.isArray(body.items)) return;
+  body.items = body.items.map((i: unknown) => (typeof i === 'string' ? { name: i } : i));
+  for (const i of body.items as unknown[]) {
+    if (!isFields(i)) continue;
+    rename(i, {
+      qty: 'quantity',
+      unit_price: 'price',
+      unitPrice: 'price',
+      menuItemId: 'menu_item_id',
+      item_id: 'menu_item_id',
+      itemId: 'menu_item_id',
+      id: 'menu_item_id',
+      sku: 'menu_item_id',
+      title: 'name',
+    });
+    if (typeof i.menu_item_id === 'number') i.menu_item_id = String(i.menu_item_id);
+    // An item with something to identify it and no quantity means one of it.
+    if (i.quantity === undefined && (i.name !== undefined || i.menu_item_id !== undefined)) i.quantity = 1;
   }
 }
 

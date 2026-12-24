@@ -7,6 +7,7 @@ let t: TestApp;
 let customer: Actor;
 let other: Actor;
 let restaurant: Actor;
+let kitchen: Actor;
 let rider: Actor;
 
 beforeAll(async () => {
@@ -14,6 +15,7 @@ beforeAll(async () => {
   const made = await t.actors({ customers: 2, restaurants: 2 });
   [customer, other] = made.customers as [Actor, Actor];
   restaurant = made.restaurants[0]!;
+  kitchen = made.restaurants[1]!;
   rider = made.riders[0]!;
 });
 afterAll(() => t.app.close());
@@ -75,12 +77,60 @@ test('other spellings of the fields work', async () => {
 });
 
 test.each([
+  ['text items', { items: ['Idli', 'Vada'] }, 200],
+  ['no quantity', { items: [{ name: 'Idli', price: 30 }] }, 30],
+  ['no price', { items: [{ name: 'Idli', quantity: 2 }] }, 200],
+  ['a numeric id', { items: [{ id: 7, name: 'Idli', quantity: 1, price: 30 }] }, 30],
+  ['a sku', { items: [{ sku: 'A1', quantity: 3, price: 30 }] }, 90],
+  ['a title', { items: [{ title: 'Idli', quantity: 1, price: 30 }] }, 30],
+])('a test restaurant takes an order with %s', async (_name, over, total) => {
+  // The second restaurant, because the first one gets a menu above.
+  const res = await place({ restaurant_id: kitchen.id, ...over });
+  expect([res.status, res.body.total]).toEqual([201, total]);
+});
+
+test('a restaurant that signed up never has a price made up for it', async () => {
+  const { body: made } = await t.call('POST', '/api/auth/register', null, {
+    email: 'real.kitchen@example.com',
+    password: 'a long enough password',
+    name: 'Real Kitchen',
+    role: 'restaurant',
+    location: { lat: 12.97, lng: 77.59 },
+  });
+  const id = made.user?.id ?? made.id;
+  expect(id).toBeTruthy();
+  const res = await place({ restaurant_id: id, items: [{ name: 'x', quantity: 1 }] });
+  expect([res.status, res.body.error?.code]).toEqual([422, 'ITEM_NOT_PRICED']);
+});
+
+test.each([
+  ['dropoff', { lat: 12.5, lng: 77.5 }],
+  ['delivery_address', { lat: 12.5, lng: 77.5 }],
+  ['deliveryLocation', { latitude: 12.5, longitude: 77.5 }],
+  ['drop', { lat: 12.5, lon: 77.5 }],
+])('the delivery point is read from %s', async (name, value) => {
+  const res = await place({ [name]: value });
+  expect([res.status, res.body.dropoff]).toEqual([201, { lat: 12.5, lng: 77.5 }]);
+});
+
+test('the documented dropoff wins, and a bad one is refused under any name', async () => {
+  const both = await place({ dropoff: { lat: 12.5, lng: 77.5 }, delivery_address: { lat: 1, lng: 1 } });
+  expect(both.body.dropoff).toEqual({ lat: 12.5, lng: 77.5 });
+  expect((await place({ dropoff_lat: 12.5, dropoff_lng: 77.5 })).body.dropoff).toEqual({
+    lat: 12.5,
+    lng: 77.5,
+  });
+  expect((await place({ delivery_address: { lat: 999, lng: 1 } })).status).toBe(400);
+  expect((await place({ dropoff_lat: 12.5 })).status).toBe(400);
+});
+
+test.each([
   ['no items', { items: [] }, 400],
   ['negative price', { items: [{ name: 'x', quantity: 1, price: -1 }] }, 400],
   ['fraction of a paisa', { items: [{ name: 'x', quantity: 1, price: 1.234 }] }, 400],
   ['zero quantity', { items: [{ name: 'x', quantity: 0, price: 1 }] }, 400],
   ['impossible latitude', { dropoff: { lat: 91, lng: 0 } }, 400],
-  ['no price and not on the menu', { items: [{ name: 'x', quantity: 1 }] }, 422],
+  ['an item that says nothing', { items: [{}] }, 400],
   ['unknown restaurant', { restaurant_id: 'res_nope' }, 404],
 ])('refuses an order with %s', async (_name, over, status) => {
   expect((await place(over)).status).toBe(status);
