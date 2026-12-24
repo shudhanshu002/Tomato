@@ -21,17 +21,19 @@ TypeScript on Node 24, Fastify, PostgreSQL and Redis. Plain SQL, no ORM and no b
 
 ## Results
 
-| Where                                 | Check                                                 | Result                                                             |
-| ------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------ |
-| Local                                 | Automated tests on PostgreSQL 16 and Redis 7          | 404 passed                                                         |
-| Local                                 | Acceptance script, real 30 s and 60 s waits           | 58 of 58 passed                                                    |
-| Local                                 | 300 orders, 100 riders, 2 minutes                     | All delivered, 0 double assignments, no rider above 2 orders       |
-| Local                                 | 900 orders, 500 riders, on top of 1.5 million orders  | All delivered, 0 double assignments, first offer p95 12 ms         |
-| Local                                 | Offers pushed to riders instead of polled             | 76% fewer requests, offer seen in 10 ms at p50 instead of 430 ms   |
-| Live, from a home connection in India | Acceptance script                                     | 53 of 54 (before four were added). The slow ping check failed      |
-| Live, from a home connection in India | 300 orders, 100 riders, 2 minutes                     | All delivered, no server errors, no rider above 2 orders           |
-| Live, from a home connection in India | 500 pings from 100 riders, limit 1,500 ms             | p95 4,107 ms at the client, about 40 ms at the server              |
-| Live, from Railway                    | One order to the door, support asked in two languages | Passed. The model routed every question and no status was invented |
+| Where                                 | Check                                                 | Result                                                                           |
+| ------------------------------------- | ----------------------------------------------------- | -------------------------------------------------------------------------------- |
+| Local                                 | Automated tests on PostgreSQL 16 and Redis 7          | 404 passed                                                                       |
+| Local                                 | Acceptance script, real 30 s and 60 s waits           | 58 of 58 passed                                                                  |
+| Local                                 | 300 orders, 100 riders, 2 minutes                     | All delivered, 0 double assignments, no rider above 2 orders                     |
+| Local                                 | 900 orders, 500 riders, on top of 1.5 million orders  | All delivered, 0 double assignments, first offer p95 12 ms                       |
+| Local                                 | Offers pushed to riders instead of polled             | 76% fewer requests, offer seen in 10 ms at p50 instead of 430 ms                 |
+| Live, from a home connection in India | Acceptance script                                     | 53 of 54 (before four were added). The slow ping check failed                    |
+| Live, from a home connection in India | 300 orders, 100 riders, 2 minutes                     | All delivered, no server errors, no rider above 2 orders                         |
+| Live, from a home connection in India | 500 pings from 100 riders, limit 1,500 ms             | p95 4,107 ms at the client, about 40 ms at the server                            |
+| Live, from Railway                    | One order to the door, support asked in two languages | Passed. The model routed every question and no status was invented               |
+| Live, from Railway                    | 300 orders, 100 riders, 2 minutes                     | All delivered, 0 double assignments, no rider above 2 orders, no failed requests |
+| Live, from Railway                    | 500 pings from 100 riders, limit 1,500 ms             | p95 263 ms                                                                       |
 
 The two local rushes used simulated riders moving 30 times faster than real ones, on one two-core machine that also ran
 the databases and the client. [All load tests](docs/load-tests.md) has the slower runs too, and [what we make of the slow ping

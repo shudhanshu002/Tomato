@@ -105,6 +105,25 @@ That run printed FAIL, because three requests never got a reply and the simulato
 retried and no order was lost. It now allows one unanswered request in a thousand and still fails on any error the server
 sends. There was no database access from outside, so this run has no database audit.
 
+### The same service from another network
+
+Run on 25 December 2026 from a Railway sandbox through the public address, with clients written from the brief alone and
+none of this repository's scripts. 100 riders pinged every 5 seconds and asked for offers every second, and each accept
+was sent twice at once.
+
+| Measurement                         | Result                           |
+| ----------------------------------- | -------------------------------- |
+| Placed / assigned / delivered       | 300 / 300 / 300, placed in 120 s |
+| Orders given to two riders          | 0                                |
+| Most orders held by one rider       | 2 of 2                           |
+| READY to accepted, p50 / p95 / max  | 912 / 1,521 / 1,835 ms           |
+| Location pings during the rush, p95 | 252 ms                           |
+| 500 pings, 100 at once, p95         | 263 ms                           |
+| Failed requests                     | 0 of about 18,000                |
+
+The burst of 500 pings that took 4,107 ms from a home connection took 263 ms here, so the delay was in that connection.
+In the same session 72 checks of the contract, roles, state machine and webhooks passed, and 21 of dispatch and tracking.
+
 ## Earlier audits
 
 [GitHub Actions](https://github.com/shudhanshu002/Tomato/actions/runs/51415544551) passed lint,
