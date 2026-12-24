@@ -80,8 +80,9 @@ const orderBody = (c: Cast, price = 120) => ({
   restaurant_id: c.restaurants[0]!.id,
   items: [{ name: 'Masala dosa', quantity: 2, price }],
 });
-const place = async (c: Cast, near = HERE) =>
-  (
+const opened: { id: string; by: Actor }[] = [];
+const place = async (c: Cast, near = HERE) => {
+  const order = (
     await call(
       'POST',
       '/api/orders',
@@ -90,6 +91,9 @@ const place = async (c: Cast, near = HERE) =>
       { 'idempotency-key': `${run}-${n++}` },
     )
   ).body as { id: string; status: string; total: number };
+  if (order?.id) opened.push({ id: order.id, by: c.restaurants[0]! });
+  return order;
+};
 const move = (id: string, status: string, who: Actor) =>
   call('POST', `/api/orders/${id}/status`, who.token, { status });
 const event = (orderId: string, amount: number, id = `evt_${run}_${n++}`) =>
@@ -479,6 +483,8 @@ check('rate limit answers 429 with Retry-After', limited?.headers.get('retry-aft
 for (const r of [...main.riders, ...team.riders, ...pair.riders, ...solo.riders, ...route.riders]) {
   void call('DELETE', `/api/riders/${r.id}/location`, r.token).catch(() => {});
 }
+// Nothing half finished stays behind on a shared server. Orders already delivered simply refuse this.
+await Promise.all(opened.map(({ id, by }) => move(id, 'CANCELLED', by).catch(() => {})));
 await sleep(1500);
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length} of ${results.length} checks passed`);
