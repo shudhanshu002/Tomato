@@ -23,11 +23,12 @@ TypeScript on Node 24, Fastify, PostgreSQL and Redis. Plain SQL, no ORM and no b
 
 | Where                                 | Check                                                 | Result                                                             |
 | ------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------ |
-| Local                                 | Automated tests on PostgreSQL 16 and Redis 7          | 380 passed                                                         |
-| Local                                 | Acceptance script, real 30 s and 60 s waits           | 54 of 54 passed                                                    |
+| Local                                 | Automated tests on PostgreSQL 16 and Redis 7          | 392 passed                                                         |
+| Local                                 | Acceptance script, real 30 s and 60 s waits           | 58 of 58 passed                                                    |
 | Local                                 | 300 orders, 100 riders, 2 minutes                     | All delivered, 0 double assignments, no rider above 2 orders       |
 | Local                                 | 900 orders, 500 riders, on top of 1.5 million orders  | All delivered, 0 double assignments, first offer p95 12 ms         |
-| Live, from a home connection in India | Acceptance script                                     | 53 of 54. The slow ping check below is the one that failed         |
+| Local                                 | Offers pushed to riders instead of polled             | 76% fewer requests, offer seen in 10 ms at p50 instead of 430 ms   |
+| Live, from a home connection in India | Acceptance script                                     | 53 of 54 (before four were added). The slow ping check failed      |
 | Live, from a home connection in India | 300 orders, 100 riders, 2 minutes                     | All delivered, no server errors, no rider above 2 orders           |
 | Live, from a home connection in India | 500 pings from 100 riders, limit 1,500 ms             | p95 4,107 ms at the client, about 40 ms at the server              |
 | Live, from Railway                    | One order to the door, support asked in two languages | Passed. The model routed every question and no status was invented |
@@ -45,7 +46,7 @@ git clone https://github.com/shudhanshu002/Tomato && cd Tomato && npm install
 npm run smoke -- https://tomato-api-production-04b9c24f.up.railway.app
 ```
 
-`npm run verify -- <url>` runs all 54 checks in about two minutes. To explore by hand, call `POST /api/eval/actors` from
+`npm run verify -- <url>` runs all 58 checks in about two minutes. To explore by hand, call `POST /api/eval/actors` from
 the [API docs](https://tomato-api-production-04b9c24f.up.railway.app/docs). It returns test riders, restaurants and customers with their tokens.
 The control room needs the admin account, which is private on the live site and `ops@tomato.local` when you run it yourself.
 
@@ -194,8 +195,14 @@ If the provider is slow, down or not configured, built-in rules pick the tool in
 
 How unclear points in the brief were read is in [ADR 5](docs/adr/0005-how-we-read-the-brief.md).
 
-## Extras
+## Bonus features and beyond
 
+- **Offers are pushed.** `GET /api/riders/:id/stream` sends a rider their offers as they change, from any API instance.
+  Polling was 70% of all traffic in our live run. [Why and how](docs/adr/0006-push-offers-to-riders.md),
+  [measurements](docs/load-tests.md#riders-asking-against-riders-being-told).
+- **Hotspots.** `GET /api/ops/hotspots` shows where riders are short now or will be when the food being cooked is ready.
+  `GET /api/riders/:id/suggestion` tells an idle rider where to wait, and spreads riders out rather than sending them all
+  to one street.
 - **Batching.** Among equally near riders, prefer one already collecting at the same restaurant when the two
   drops are less than 1.5 km apart. `BATCHING_ENABLED`
 - **Surge.** When at least five orders need an offer and they outnumber available riders, workers prioritize

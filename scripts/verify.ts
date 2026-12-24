@@ -472,6 +472,54 @@ for (const status of ['PICKED_UP', 'DELIVERED']) {
 }
 check('both are collected, then both delivered', steps.join() === '200,200,200,200', steps);
 
+section('Beyond the brief');
+const town = elsewhere(120);
+const extra = await actors(2, town);
+const [eager, idler] = extra.riders as [Actor, Actor];
+await ping(eager, 50, 0, town);
+const hangUp = new AbortController();
+const feed = await fetch(`${base}/api/riders/${eager.id}/stream`, {
+  headers: { authorization: `Bearer ${eager.token}` },
+  signal: hangUp.signal,
+});
+let pushed: { offer_id: string; order_id: string }[] = [];
+void (async () => {
+  let text = '';
+  const decoder = new TextDecoder();
+  for await (const chunk of feed.body!) {
+    text += decoder.decode(chunk, { stream: true });
+    const blocks = text.split('\n\n');
+    text = blocks.pop()!;
+    for (const block of blocks) {
+      const data = /^event: offers\ndata: (.*)$/m.exec(block)?.[1];
+      if (data) pushed = JSON.parse(data).offers;
+    }
+  }
+})().catch(() => {});
+const pushOrders = [await readyOrder(extra, town), await readyOrder(extra, town)];
+const until = Date.now() + 5000;
+while (pushed.length < 2 && Date.now() < until) await sleep(20);
+check('offers are pushed to a rider who never asked', pushed.length === 2, pushed);
+hangUp.abort();
+await ping(idler, 2000, 0, town);
+const third = await readyOrder(extra, town);
+const got = await offerFor(idler, third.id);
+if (got) await call('POST', `/api/riders/${idler.id}/offers/${got.offer_id}/decline`, idler.token);
+await sleep(2200); // the board is shared for two seconds
+const hint = (await call('GET', `/api/riders/${idler.id}/suggestion`, idler.token)).body.suggestion;
+check('an idle rider is told where food is waiting', hint?.waiting >= 1 && hint.distance_m > 1000, hint);
+check(
+  'hotspots are for admins only',
+  (await call('GET', '/api/ops/hotspots', idler.token)).status === 403 && pushOrders.length === 2,
+);
+const newcomers = await actors(1, elsewhere(140));
+const early = await readyOrder(newcomers, elsewhere(140));
+check(
+  'a test rider who has not pinged yet still gets an offer near where they were created',
+  await offerFor(newcomers.riders[0]!, early.id),
+);
+
+section('Bonus');
 // Waves over warm connections. Opening 150 at once tests the caller's router, not our limit.
 const flood: Awaited<ReturnType<typeof ping>>[] = [];
 for (let wave = 0; wave < 8 && !flood.some((r) => r.status === 429); wave++) {
@@ -480,7 +528,15 @@ for (let wave = 0; wave < 8 && !flood.some((r) => r.status === 429); wave++) {
 const limited = flood.find((r) => r.status === 429);
 check('rate limit answers 429 with Retry-After', limited?.headers.get('retry-after'));
 
-for (const r of [...main.riders, ...team.riders, ...pair.riders, ...solo.riders, ...route.riders]) {
+for (const r of [
+  ...main.riders,
+  ...team.riders,
+  ...pair.riders,
+  ...solo.riders,
+  ...route.riders,
+  ...extra.riders,
+  ...newcomers.riders,
+]) {
   void call('DELETE', `/api/riders/${r.id}/location`, r.token).catch(() => {});
 }
 // Nothing half finished stays behind on a shared server. Orders already delivered simply refuse this.

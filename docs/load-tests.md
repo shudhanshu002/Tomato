@@ -52,6 +52,30 @@ Use the separate window counts to judge any two-minute assignment target.
 assignment event, replays overlapping assignments against each rider's capacity, and checks for
 unreleased slots. Without database access the simulator reports client observations only.
 
+## Riders asking against riders being told
+
+The same rush twice on one two-core machine, each on an empty database: 300 orders, 100 riders, 30× travel, every offer
+answered. The second run adds `--push`, which uses the offer stream instead of asking every second.
+
+| Measurement                                    |  Asking |  Pushed |
+| ---------------------------------------------- | ------: | ------: |
+| Requests in the whole run                      |  27,134 |   6,388 |
+| READY to the rider seeing the offer, p50       |  430 ms |   10 ms |
+| READY to the rider seeing the offer, p95       |  857 ms |   17 ms |
+| READY to assignment, p95, from the database    |  866 ms |   29 ms |
+| CPU time used by the server                    |    32 s |    18 s |
+| Delivered / double assignments / over capacity | 300/0/0 | 300/0/0 |
+
+With two API processes and two separate workers behind a round-robin proxy, the pushed run also delivered all 300 with no
+double assignment. Offers were seen after 124 ms at p50 there, because a worker in another process finds new work by
+polling every 250 ms.
+
+## Riders who never ping
+
+A client written from the brief alone: 100 riders created `near` a point, no location pings, asking for offers once a
+second and delivering 15 seconds after accepting. All 300 orders over two minutes were assigned and delivered, and none
+changed hands. Before test riders were placed at `near`, the same client got no offers at all.
+
 ## The live site
 
 Run on 24 December 2026 from a home connection in India, against Railway in Singapore.
@@ -61,7 +85,7 @@ npm run verify -- https://tomato-api-production-04b9c24f.up.railway.app
 npm run simulate -- --orders 300 --drain-seconds 480 --url https://tomato-api-production-04b9c24f.up.railway.app
 ```
 
-The acceptance script passed 53 of 54 checks. The one that failed was 500 pings from 100 riders, with a p95 of
+The acceptance script, which had 54 checks at the time, passed 53. The one that failed was 500 pings from 100 riders, with a p95 of
 4,107 ms at the client against a limit of 1,500 ms. A single small request took 574 ms from the same place.
 Railway's own request log for both runs puts location pings at 39 ms p95 inside the service, and 133 ms in the
 slowest minute. The API never used more than a quarter of a CPU core. So the time went on the way there and back.

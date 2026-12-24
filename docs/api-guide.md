@@ -98,6 +98,29 @@ each HTTP request to decoding its SSE event was 5.7 ms at the median, 9.1 ms at 
 maximum. The open-stream gauge returned to zero after delivery. This check used localhost with no
 external load balancer or mobile network.
 
+## Offers, pushed
+
+`GET /api/riders/:id/stream` is a stream of server-sent events for the rider's own app, with their bearer token. It sends
+the open offers at once and again after every change: a new offer, one that expired, was declined, taken or withdrawn.
+
+```
+event: offers
+data: {"offers":[{"offer_id":"off_...","order_id":"ord_...","distance_m":420,"batched":false,
+       "expires_at":"...","pickup":{"lat":12.97,"lng":77.59},"dropoff":{"lat":12.98,"lng":77.61}}]}
+```
+
+The data is always the whole list, in the same shape as `GET /api/riders/:id/offers`, so replace what is on screen with
+it. Keep sending location pings as usual: an open stream does not keep a rider online.
+
+## Where to wait
+
+`GET /api/ops/hotspots` (admin) lists squares of about 1.1 km with food that nobody is collecting. `waiting` is ready now,
+`cooking` is due within ten minutes, and `short` is what the riders already there cannot cover.
+
+`GET /api/riders/:id/suggestion` tells an idle rider which of those is worth riding to, up to 5 km away, or null when they
+should stay put. A place is held for them for two minutes and each square takes only as many riders as it is short of, so
+they do not all go to the same street. It is advice: dispatch still offers each order to the nearest rider with room.
+
 ## Payment webhook
 
 Send `POST /api/payments/webhook` with a JSON body such as
