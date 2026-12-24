@@ -1,0 +1,50 @@
+# Run by hand from the Actions tab. It checks the deployed service from a network that is not ours.
+# It creates test accounts and orders, so leave it alone while somebody else is testing.
+name: Live check
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: Deployment to check
+        default: https://tomato-api-production-04b9c24f.up.railway.app
+        required: true
+      orders:
+        description: Orders in the two-minute rush
+        default: "300"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency: live-check
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Through the environment, so the inputs are never pasted into a command.
+      TARGET: ${{ inputs.url }}
+      ORDERS: ${{ inputs.orders }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Every area of the brief
+        run: npm run -s verify -- "$TARGET" | tee verify.txt
+      - name: A two-minute rush with 100 riders
+        if: always()
+        run: npm run -s simulate -- --url "$TARGET" --orders "$ORDERS" --drain-seconds 480 | tee simulate.txt
+      - name: Put both results on the run page
+        if: always()
+        run: |
+          for f in verify.txt simulate.txt; do
+            [ -f "$f" ] && { echo "### $f"; echo '```'; tail -n 45 "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          done
+          true
