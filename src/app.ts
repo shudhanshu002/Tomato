@@ -1,4 +1,6 @@
 import type { Config } from './config.ts';
+import { demandRoutes } from './modules/demand/routes.ts';
+import { createDemand } from './modules/demand/service.ts';
 import { dispatchRoutes } from './modules/dispatch/routes.ts';
 import { createDispatch } from './modules/dispatch/service.ts';
 import { createOfferStreams } from './modules/dispatch/stream.ts';
@@ -100,6 +102,7 @@ export async function createApp(config: Config) {
   paymentRoutes(app, payments, config);
   locationRoutes(app, locations, guard);
   dispatchRoutes(app, dispatch, offerStreams, guard);
+  demandRoutes(app, createDemand(ctx, locations), guard);
   trackingRoutes(app, tracking, orders, tokens, guard);
   supportRoutes(app, support, guard, limiter);
   opsRoutes(app, ctx, dispatch, locations, guard);
