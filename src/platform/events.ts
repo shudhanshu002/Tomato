@@ -3,6 +3,7 @@ import type { Ctx } from './context.ts';
 
 export const orderChannel = (id: string) => `order:${id}`;
 export const riderChannel = (id: string) => `rider:${id}`;
+export const offersChannel = (riderId: string) => `offers:${riderId}`;
 export const REFRESH_RIDER = 'refresh';
 
 /**
@@ -24,6 +25,11 @@ export function createEvents({ redis, log }: Pick<Ctx, 'redis' | 'log'>) {
       redis
         .publish(riderChannel(riderId), REFRESH_RIDER)
         .catch((err) => log.warn({ err }, 'could not announce route change'));
+    },
+    offersChanged(riderId: string) {
+      redis
+        .publish(offersChannel(riderId), '1')
+        .catch((err) => log.warn({ err }, 'could not announce an offer change'));
     },
     dispatchNeeded: () => local.emit('dispatch'),
     slotFreed: () => local.emit('slot'),

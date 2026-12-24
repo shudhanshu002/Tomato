@@ -152,6 +152,18 @@ export async function createHttp(config: Config): Promise<App> {
           },
         };
       }
+      const offers = spec.paths?.['/api/riders/{id}/stream']?.get;
+      if (offers?.responses) {
+        offers.responses['200'] = {
+          description: 'Server-sent events until you disconnect',
+          content: {
+            'text/event-stream': {
+              schema: { type: 'string' },
+              example: 'event: offers\ndata: {"offers":[{"offer_id":"off_...","order_id":"ord_..."}]}\n\n',
+            },
+          },
+        };
+      }
       return spec;
     },
   });

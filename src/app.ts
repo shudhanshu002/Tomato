@@ -1,6 +1,7 @@
 import type { Config } from './config.ts';
 import { dispatchRoutes } from './modules/dispatch/routes.ts';
 import { createDispatch } from './modules/dispatch/service.ts';
+import { createOfferStreams } from './modules/dispatch/stream.ts';
 import { createWorker } from './modules/dispatch/worker.ts';
 import { identityRoutes } from './modules/identity/routes.ts';
 import { createIdentity } from './modules/identity/service.ts';
@@ -63,7 +64,9 @@ export async function createApp(config: Config) {
   const orders = createOrders(ctx, events);
   const payments = createPayments(ctx, events);
   const dispatch = createDispatch(ctx, locations, events);
-  const tracking = createTracking(ctx, orders, locations, createHub(subscriber));
+  const hub = createHub(subscriber);
+  const offerStreams = createOfferStreams(ctx, dispatch, hub);
+  const tracking = createTracking(ctx, orders, locations, hub);
   const support = createSupport(ctx, orders, createTools(ctx, orders, tracking));
   const worker = createWorker(ctx, dispatch, orders, events);
 
@@ -96,7 +99,7 @@ export async function createApp(config: Config) {
   orderRoutes(app, orders, guard, tracking.describe);
   paymentRoutes(app, payments, config);
   locationRoutes(app, locations, guard);
-  dispatchRoutes(app, dispatch, guard);
+  dispatchRoutes(app, dispatch, offerStreams, guard);
   trackingRoutes(app, tracking, orders, tokens, guard);
   supportRoutes(app, support, guard, limiter);
   opsRoutes(app, ctx, dispatch, locations, guard);
@@ -104,7 +107,10 @@ export async function createApp(config: Config) {
   await serveWeb(app);
 
   // Open streams never end by themselves, and close() would wait for them for ever.
-  app.addHook('preClose', async () => tracking.closeAll());
+  app.addHook('preClose', async () => {
+    tracking.closeAll();
+    offerStreams.closeAll();
+  });
   app.addHook('onClose', async () => {
     await worker.stop();
     await ctx.db.end();

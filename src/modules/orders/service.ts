@@ -210,7 +210,7 @@ export function createOrders({ db }: Ctx, events: Events) {
   }
 
   async function changeStatus(user: User, id: string, to: Status): Promise<Order> {
-    const { updated, freed } = await tx(db, async (c) => {
+    const { updated, freed, lostOffer } = await tx(db, async (c) => {
       const order = await lockOrder(c, id);
       if (!order) throw notFound('Order');
       assertParty(user, order, to);
@@ -241,9 +241,10 @@ export function createOrders({ db }: Ctx, events: Events) {
 
       if (to === 'READY') await enqueue(c, id);
       if (to === 'DELIVERED' && order.rider_id) await releaseActiveSlot(c, order.rider_id);
-      if (to === 'CANCELLED') await withdraw(c, id, order.rider_id);
+      const lostOffer = to === 'CANCELLED' ? await withdraw(c, id, order.rider_id) : null;
       return {
         updated: rows[0],
+        lostOffer,
         freed: to === 'DELIVERED' || (to === 'CANCELLED' && order.status === 'READY'),
       };
     });
@@ -252,6 +253,7 @@ export function createOrders({ db }: Ctx, events: Events) {
     if (updated.rider_id && (to === 'PICKED_UP' || to === 'DELIVERED')) events.routeChanged(updated.rider_id);
     if (to === 'READY') events.dispatchNeeded();
     if (freed) events.slotFreed();
+    if (lostOffer) events.offersChanged(lostOffer);
     return updated;
   }
 

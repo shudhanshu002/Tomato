@@ -47,5 +47,6 @@ export const metrics = {
     help: 'Riders we cannot hear who have already picked food up. Someone should call them.',
     registers,
   }),
+  offerStreams: new Gauge({ name: 'rider_offer_streams', help: 'Riders connected for offers', registers }),
   openStreams: new Gauge({ name: 'tracking_open_streams', help: 'Customers watching right now', registers }),
 };

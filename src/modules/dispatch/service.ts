@@ -142,10 +142,12 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
   /** Moves one order one step closer to a rider. Any number of workers can call this at the same time. */
   async function step(): Promise<StepResult> {
     let firstOfferAfterS: number | undefined;
+    let rider: string | undefined; // whose list of offers changed
     let result: StepResult;
     try {
       result = await tx(db, async (c): Promise<StepResult> => {
         firstOfferAfterS = undefined;
+        rider = undefined;
         const order = await claim(c);
         if (!order) return 'idle';
         if (order.status !== 'READY' || order.rider_id) {
@@ -153,8 +155,8 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
           return 'closed';
         }
 
-        const { rows } = await c.query<{ id: string; expires_at: Date; expired: boolean }>(
-          `SELECT id, expires_at, expires_at <= clock_timestamp() AS expired
+        const { rows } = await c.query<{ id: string; rider_id: string; expires_at: Date; expired: boolean }>(
+          `SELECT id, rider_id, expires_at, expires_at <= clock_timestamp() AS expired
            FROM offers WHERE order_id = $1 AND status = 'PENDING' FOR UPDATE`,
           [order.id],
         );
@@ -176,6 +178,7 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
              UPDATE dispatch_jobs SET run_at = clock_timestamp(), attempts = attempts + 1 WHERE order_id = $2`,
             [open.id, order.id],
           );
+          rider = open.rider_id;
           return 'expired';
         }
 
@@ -216,6 +219,7 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
           ],
         );
         if (!made.rowCount) throw new LostRace();
+        rider = chosen.id;
         if (made.rows[0]?.first && order.ready_at)
           firstOfferAfterS = (Date.now() - order.ready_at.getTime()) / 1000;
         return 'offered';
@@ -225,6 +229,7 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
       throw err;
     }
     // Notify after commit, when another job can actually reserve the slot.
+    if (rider) events.offersChanged(rider);
     if (result === 'expired') events.slotFreed();
     if (result === 'offered' || result === 'expired') metrics.offers.inc({ outcome: result });
     if (firstOfferAfterS !== undefined) metrics.firstOfferSeconds.observe(Math.max(0, firstOfferAfterS));
@@ -277,6 +282,7 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
     if (result.first) {
       metrics.offers.inc({ outcome: 'accepted' });
       events.orderChanged(result.order.id);
+      events.offersChanged(riderId);
     }
     return result;
   }
@@ -294,6 +300,7 @@ export function createDispatch({ db, config, log }: Ctx, locations: Locations, e
       return order.id;
     });
     metrics.offers.inc({ outcome: 'declined' });
+    events.offersChanged(riderId);
     await db.query('UPDATE dispatch_jobs SET run_at = clock_timestamp() WHERE order_id = $1', [orderId]);
     events.dispatchNeeded();
     events.slotFreed();

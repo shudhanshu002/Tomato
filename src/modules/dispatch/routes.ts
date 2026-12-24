@@ -4,8 +4,10 @@ import { currentUser, type Guard } from '../../platform/auth.ts';
 import { forbidden } from '../../platform/errors.ts';
 import type { App } from '../../platform/http.ts';
 import { point } from '../../platform/schemas.ts';
+import { openEventStream } from '../../platform/sse.ts';
 import { orderView, toView } from '../orders/routes.ts';
-import type { Dispatch } from './service.ts';
+import type { Dispatch, OpenOffer } from './service.ts';
+import type { OfferStreams } from './stream.ts';
 
 const offer = z.object({
   offer_id: z.string(),
@@ -17,10 +19,20 @@ const offer = z.object({
   dropoff: point,
 });
 
+export const offerView = (o: OpenOffer) => ({
+  offer_id: o.offer_id,
+  order_id: o.order_id,
+  distance_m: o.distance_m,
+  batched: o.batched,
+  expires_at: o.expires_at.toISOString(),
+  pickup: { lat: o.pickup_lat, lng: o.pickup_lng },
+  dropoff: { lat: o.dropoff_lat, lng: o.dropoff_lng },
+});
+
 const params = z.object({ id: z.string() });
 const offerParams = z.object({ id: z.string(), offerId: z.string() });
 
-export function dispatchRoutes(app: App, dispatch: Dispatch, guard: Guard) {
+export function dispatchRoutes(app: App, dispatch: Dispatch, streams: OfferStreams, guard: Guard) {
   const security = [{ bearer: [] }];
   const onRequest = [
     guard('rider'),
@@ -42,17 +54,25 @@ export function dispatchRoutes(app: App, dispatch: Dispatch, guard: Guard) {
         response: { 200: z.object({ offers: z.array(offer) }) },
       },
     },
-    async (req) => ({
-      offers: (await dispatch.openOffers(req.params.id)).map((o) => ({
-        offer_id: o.offer_id,
-        order_id: o.order_id,
-        distance_m: o.distance_m,
-        batched: o.batched,
-        expires_at: o.expires_at.toISOString(),
-        pickup: { lat: o.pickup_lat, lng: o.pickup_lng },
-        dropoff: { lat: o.dropoff_lat, lng: o.dropoff_lng },
-      })),
-    }),
+    async (req) => ({ offers: (await dispatch.openOffers(req.params.id)).map(offerView) }),
+  );
+
+  app.get(
+    '/api/riders/:id/stream',
+    {
+      onRequest,
+      schema: {
+        tags: ['riders'],
+        summary: 'Your offers, pushed as they change (server-sent events)',
+        description:
+          'Sends an `offers` event at once and after every change. Its data has the same shape as `GET /api/riders/{id}/offers`, always the whole list. Use it instead of polling. A comment every 15 seconds keeps the connection open.',
+        security,
+        params,
+      },
+    },
+    async (req, reply) => {
+      await streams.stream(req.params.id, openEventStream(reply));
+    },
   );
 
   app.post(

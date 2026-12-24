@@ -10,6 +10,7 @@ import { auditDispatch, latencyStats } from './dispatch-audit.ts';
  *
  *   npm run simulate                                       200 orders, 100 riders, 2 minutes
  *   npm run simulate -- --url https://... --orders 300
+ *   npm run simulate -- --push                             riders are sent offers instead of asking every second
  *
  * The default city is Pune, on purpose. Riders created here stay online while it runs, so pointing
  * it at the place somebody else is testing would steal their orders.
@@ -26,6 +27,7 @@ const { values: args } = parseArgs({
     near: { type: 'string', default: '18.5204,73.8567' },
     ignore: { type: 'string', default: '0.1' }, // share of offers a rider never answers
     speed: { type: 'string', default: '10' }, // riders ride this many times faster than real life
+    push: { type: 'boolean', default: false },
     secret: { type: 'string', default: process.env.PAYMENT_WEBHOOK_SECRET ?? 'whsec_aiopen_r2_test' },
   },
 });
@@ -149,6 +151,57 @@ const holders = new Map<string, string>(); // order -> rider, as the riders them
 const violations: string[] = [];
 const delivered = new Set<string>();
 
+interface Offer {
+  offer_id: string;
+  order_id: string;
+  pickup: Point;
+  dropoff: Point;
+}
+
+/** Keeps the latest list a rider was sent, reconnecting until the run is over. */
+function listen(rider: Actor) {
+  const inbox = { offers: [] as Offer[], wake: () => {}, stop: () => {} };
+  const quit = new AbortController();
+  inbox.stop = () => quit.abort();
+  void (async () => {
+    while (!quit.signal.aborted) {
+      sent++;
+      const started = performance.now();
+      try {
+        const res = await fetch(`${args.url}/api/riders/${rider.id}/stream`, {
+          headers: { authorization: `Bearer ${rider.token}` },
+          signal: quit.signal,
+        });
+        note('open stream', performance.now() - started);
+        if (!res.ok)
+          failures.set(`open stream ${res.status}`, (failures.get(`open stream ${res.status}`) ?? 0) + 1);
+        let text = '';
+        const decoder = new TextDecoder();
+        for await (const chunk of res.body!) {
+          text += decoder.decode(chunk, { stream: true });
+          const blocks = text.split('\n\n');
+          text = blocks.pop()!;
+          for (const block of blocks) {
+            const data = /^event: offers\ndata: (.*)$/m.exec(block)?.[1];
+            if (!data) continue;
+            inbox.offers = JSON.parse(data).offers;
+            const now = Date.now();
+            for (const o of inbox.offers) if (!offeredAt.has(o.order_id)) offeredAt.set(o.order_id, now);
+            inbox.wake();
+          }
+        }
+      } catch (err) {
+        if (quit.signal.aborted) return;
+        unanswered++;
+        const key = `open stream no reply (${(err as Error).name})`;
+        failures.set(key, (failures.get(key) ?? 0) + 1);
+      }
+      await sleep(1000);
+    }
+  })();
+  return inbox;
+}
+
 async function ride(rider: Actor & { capacity: number }) {
   let at: Point = scatter(3000);
   let goal: Point = scatter(3000);
@@ -172,13 +225,20 @@ async function ride(rider: Actor & { capacity: number }) {
 
   await sleep(Math.random() * 1000);
   await sendPing();
+  const inbox = args.push ? listen(rider) : undefined;
   while (!finished) {
-    await sleep(700 + Math.random() * 300);
+    const pause = sleep(700 + Math.random() * 300);
+    // A push is acted on at once. A rider who asks only finds out on the next round.
+    if (inbox) await Promise.race([pause, new Promise<void>((wake) => (inbox.wake = wake))]);
+    else await pause;
     const arrived = move();
     if (Date.now() - lastPing > 5000) await sendPing();
 
-    const { body } = await call('list offers', 'GET', `/api/riders/${rider.id}/offers`, rider.token);
-    for (const offer of body?.offers ?? []) {
+    const open: Offer[] =
+      inbox?.offers ??
+      (await call('list offers', 'GET', `/api/riders/${rider.id}/offers`, rider.token)).body?.offers ??
+      [];
+    for (const offer of open) {
       if (seen.has(offer.offer_id)) continue;
       seen.add(offer.offer_id);
       if (!offeredAt.has(offer.order_id)) offeredAt.set(offer.order_id, Date.now());
@@ -221,6 +281,7 @@ async function ride(rider: Actor & { capacity: number }) {
       delivered.add(next.order);
     } else next.collected = true;
   }
+  inbox?.stop();
   await call('go offline', 'DELETE', `/api/riders/${rider.id}/location`, rider.token);
 }
 
@@ -295,6 +356,7 @@ console.log(
   `\nDelivered ${delivered.size} of ${placed.length} in ${Math.round((Date.now() - started) / 1000)} s`,
 );
 console.log(`Riders confirmed ${acceptedAt.size} assignments, peak load ${peak}`);
+console.log(`${sent} requests in all, riders ${args.push ? 'were sent offers' : 'asked for offers'}`);
 console.log('Client latency in ms from READY response');
 console.table({ sawOffer: latencyStats(waits(offeredAt)), confirmed: latencyStats(waits(acceptedAt)) });
 console.log('HTTP latency in ms');

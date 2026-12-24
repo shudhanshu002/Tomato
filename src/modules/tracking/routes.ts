@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { bearer, currentUser, type Guard, unauthorized } from '../../platform/auth.ts';
 import type { App } from '../../platform/http.ts';
+import { openEventStream } from '../../platform/sse.ts';
 import type { Tokens } from '../identity/tokens.ts';
 import type { Orders } from '../orders/service.ts';
 import type { Tracking } from './service.ts';
@@ -37,17 +38,8 @@ export function trackingRoutes(app: App, tracking: Tracking, orders: Orders, tok
       if (!req.user) throw unauthorized();
       const order = await orders.getFor(req.user, req.params.id);
 
-      reply.hijack();
-      reply.raw.writeHead(200, {
-        ...(reply.getHeaders() as Record<string, string>),
-        'content-type': 'text/event-stream; charset=utf-8',
-        'cache-control': 'no-cache, no-transform',
-        // Without this, nginx-style proxies hold events back until a buffer fills.
-        'x-accel-buffering': 'no',
-        connection: 'keep-alive',
-      });
-      reply.raw.write('retry: 2000\n\n');
-      await tracking.stream(order.id, reply.raw, req.user.role === 'rider' ? req.user.id : null);
+      const res = openEventStream(reply);
+      await tracking.stream(order.id, res, req.user.role === 'rider' ? req.user.id : null);
     },
   );
 
