@@ -26,8 +26,21 @@ interface Actor {
 type Json = any;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** A connection that never opened sent nothing, so trying again cannot repeat an action. */
+async function request(url: string, init: RequestInit) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fetch(url, init);
+    } catch (err) {
+      const code = ((err as Error).cause as { code?: string } | undefined)?.code;
+      if (code !== 'UND_ERR_CONNECT_TIMEOUT' || attempt === 3) throw err;
+      console.log('       slow network: a connection timed out, trying again');
+    }
+  }
+}
+
 async function call(method: string, path: string, token?: string, body?: object | string, headers = {}) {
-  const res = await fetch(base + path, {
+  const res = await request(base + path, {
     method,
     headers: {
       ...(token ? { authorization: `Bearer ${token}` } : {}),
@@ -264,6 +277,14 @@ check(
   'impossible coordinates refused',
   (await call('POST', `/api/riders/${near.id}/location`, near.token, { lat: 95, lng: 0 })).status === 400,
 );
+const trips: number[] = [];
+for (let k = 0; k < 6; k++) {
+  const t0 = performance.now();
+  await call('GET', '/healthz');
+  trips.push(performance.now() - t0);
+}
+// The quickest of a few near-empty requests is almost all distance.
+const distance = Math.round(Math.min(...trips));
 const pings: number[] = [];
 await Promise.all(
   main.riders.map(async (r, i) => {
@@ -275,7 +296,10 @@ await Promise.all(
   }),
 );
 pings.sort((a, b) => a - b);
-check(`500 pings from 100 riders, p95 ${Math.round(pings[475]!)} ms from here`, pings[475]! < 1500);
+check(
+  `500 pings from 100 riders, p95 ${Math.round(pings[475]!)} ms from here (${distance} ms of it is distance)`,
+  pings[475]! < 1500,
+);
 
 section('Dispatch (20)');
 const pair = await actors(3, elsewhere(20));
@@ -439,7 +463,11 @@ for (const status of ['PICKED_UP', 'DELIVERED']) {
 }
 check('both are collected, then both delivered', steps.join() === '200,200,200,200', steps);
 
-const flood = await Promise.all(Array.from({ length: 150 }, () => ping(fresh, 0, 0, elsewhere(100))));
+// Waves over warm connections. Opening 150 at once tests the caller's router, not our limit.
+const flood: Awaited<ReturnType<typeof ping>>[] = [];
+for (let wave = 0; wave < 8 && !flood.some((r) => r.status === 429); wave++) {
+  flood.push(...(await Promise.all(Array.from({ length: 30 }, () => ping(fresh, 0, 0, elsewhere(100))))));
+}
 const limited = flood.find((r) => r.status === 429);
 check('rate limit answers 429 with Retry-After', limited?.headers.get('retry-after'));
 
